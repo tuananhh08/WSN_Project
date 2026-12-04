@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(wsn_zigbee_temp_monitor)
+if(NOT IDF_TARGET STREQUAL "esp32c6")
+    message(FATAL_ERROR "This firmware targets ESP32-C6. Run idf.py set-target esp32c6")
+endif()

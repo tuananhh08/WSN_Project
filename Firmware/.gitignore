@@ -1,0 +1,19 @@
+# ESP-IDF build artifacts
+build/
+build-*/
+build-host/
+__pycache__/
+*.jsonl
+*.log
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# IDE files
+.vscode/
+.idea/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db

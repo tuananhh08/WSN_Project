@@ -1,0 +1,56 @@
+menu "WSN Zigbee Configuration"
+    choice DEVICE_ROLE_SELECT
+        prompt "Device role"
+        default DEVICE_ROLE_COORDINATOR
+        config DEVICE_ROLE_COORDINATOR
+            bool "Coordinator / Gateway"
+        config DEVICE_ROLE_ROUTER
+            bool "Router + SHT40"
+        config DEVICE_ROLE_END_DEVICE
+            bool "End Device + SHT40"
+    endchoice
+    config WSN_NODE_ID
+        int "Node ID (GW=0, N1..N4=1..4)"
+        range 0 4
+        default 0 if DEVICE_ROLE_COORDINATOR
+        default 1 if DEVICE_ROLE_ROUTER
+        default 3
+    config WSN_ZIGBEE_CHANNEL
+        int "Zigbee channel"
+        range 11 26
+        default 13
+    config WSN_PAN_ID
+        hex "PAN ID used for NEW network formation"
+        range 0x0001 0xfffe
+        default 0x1234
+    config WSN_PERMIT_JOIN_SECONDS
+        int "Join window on coordinator boot (seconds)"
+        range 0 254
+        default 180
+    config WSN_EXT_PAN_ID_HIGH
+        hex "Extended PAN ID: upper 32 bits (same on all nodes)"
+        default 0x57534e54
+    config WSN_EXT_PAN_ID_LOW
+        hex "Extended PAN ID: lower 32 bits (same on all nodes)"
+        default 0x454d5001
+    config WSN_SAMPLE_INTERVAL_MS
+        int "Sample period (ms)"
+        range 1000 60000
+        default 5000
+    config WSN_REPORT_INTERVAL_MS
+        int "Report period (ms)"
+        range 5000 120000
+        default 10000
+    config WSN_OFFLINE_TIMEOUT_MS
+        int "Offline timeout (ms)"
+        range 10000 300000
+        default 35000
+    config WSN_I2C_SDA_PIN
+        int "SHT40 SDA GPIO (check your board pinout)"
+        range 0 23
+        default 6
+    config WSN_I2C_SCL_PIN
+        int "SHT40 SCL GPIO (check your board pinout)"
+        range 0 23
+        default 7
+endmenu
