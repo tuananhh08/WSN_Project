@@ -1,32 +1,79 @@
-# Firmware WSN Zigbee – ESP32-C6 + SHT40
+# Tổng hợp firmware WSN Zigbee
 
-Firmware chung cho **Coordinator, Router và End Device**, cấu hình riêng cho 5 bo GW/N1–N4.
+Firmware ESP32-C6 thu thập nhiệt độ SHT40, chuyển report qua Zigbee và xuất JSON theo dòng từ Coordinator sang máy tính. Các bước setup, nạp bo và đo kiểm nằm trong [hướng dẫn sử dụng](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md).
 
-Đọc [Firmware_Summary.md](Firmware_Summary.md) để xem kiến trúc, giao thức JSON, sơ đồ nối SHT40, hướng dẫn cài ESP-IDF/IDE, build–flash từng node và kiểm thử đa chặng.
+## Cấu hình hệ thống
 
-Môi trường đích: **Windows 10/11 + VS Code + ESP-IDF 5.4.5**, `esp-zigbee-lib 1.6.8`, `esp-zboss-lib 1.6.4`; target `esp32c6`, mặc định flash **4 MB**.
+| Profile | Node ID | Vai trò Zigbee | Thư viện | Cảm biến |
+|---|---:|---|---|---|
+| gw | 0 | Coordinator | ZCZR | — |
+| n1 | 1 | Router | ZCZR | SHT40 |
+| n2 | 2 | Router | ZCZR | SHT40 |
+| n3 | 3 | End Device | ZED | SHT40 |
+| n4 | 4 | End Device | ZED | SHT40 |
 
-**Cập nhật 07/12/2026:** xem [review và tiến độ kiểm chứng](REVIEW_2026-12-07.md), [contract Serial v1 đã duyệt](MESSAGE_FORMAT_PROPOSAL.md) và [checklist PCB](../Hardware/README.md). Địa chỉ SHT40 cấu hình được trong menuconfig; log `WSN_STACK` hỗ trợ đo stack trên bo. Build cũ cần chọn lại flash 4 MB trong sdkconfig từng profile; defaults không ghi đè cấu hình đã lưu.
+- Target **esp32c6**, ESP-IDF **5.4.5**, Zigbee **1.6.8**, ZBOSS **1.6.4**. [Manifest](main/idf_component.yml) chấp nhận IDF 5.4.5 đến trước 5.6.0. [Lock](dependencies.lock) được resolve trên 5.4.5.
+- Flash mặc định **4 MB**. [Bảng partition](partitions.csv) có app factory **2 MiB**, vùng lưu Zigbee riêng và kết thúc tại **0x221000**. Layout không có OTA slot.
+- Zigbee kênh **13**, PAN ID khi tạo mạng **0x1234**, Extended PAN **0x57534E54454D5001**. GW mở join **180 s** khi khởi động. Các bo dùng cùng kênh và Extended PAN ID.
+- Lấy mẫu mỗi **5 s**, gửi mỗi **10 s**, Offline sau **35 s** không có report mới. GPIO6 SDA, GPIO7 SCL, I²C **100 kHz**, SHT40 mặc định **0x44**. Xem [Kconfig](main/Kconfig.projbuild) và [checklist PCB](../Hardware/README.md).
 
-Đọc [hướng dẫn cho người mới và test plan](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md) để thực hiện từng bước trên Windows.
+## Kiến trúc và trạng thái mạng
 
-Manifest hiện nhận `>=5.4.5,<5.6.0`; lock đã được Component Manager sinh lại trên 5.4.5, giữ nguyên Zigbee/ZBOSS. Không cần sửa tay manifest/lock để dùng bộ IDF 5.4.5.
+1. Task sensor đọc SHT40 và kiểm CRC trên I²C. Lỗi cảm biến sinh report có trạng thái sensor_error và nhiệt độ null.
+2. Task transport phân mảnh report và chờ ACK. Router vừa gửi dữ liệu cảm biến của mình vừa chuyển tiếp gói của các node khác ở tầng Zigbee NWK.
+3. GW nhận mảnh qua callback Zigbee, chuyển vào queue và ráp gói trong task gateway. Mỗi Node ID có một slot ráp gói. Task Serial xuất dữ liệu từ queue riêng.
+4. GW dùng khóa **node_id, boot_id, seq_num** và cửa sổ 64 sequence để chống trùng, kể cả report đến đảo thứ tự trong cửa sổ. Sequence uint32 có thể quay vòng. Gói cũ hoặc trùng không gia hạn Online. Report sensor_error hợp lệ vẫn duy trì trạng thái Online.
+5. Zigbee BDB khôi phục mạng đã lưu hoặc tạo/join mạng mới. Khi mất link, firmware xóa cờ ready và lên lịch khởi tạo lại. Cờ ready sau khôi phục trạng thái lưu chưa xác nhận đã có traffic qua radio.
 
-Trong VS Code, chọn bộ IDF **5.4.5**, mở **ESP-IDF: Open ESP-IDF Terminal**, kiểm tra `idf.py --version`. Sau khi chuẩn bị manifest, chạy trong thư mục `Firmware`:
+Các tuyến mục tiêu là **N3 → N1 → GW** và **N4 → N2 → GW**. Parent do stack chọn. Permit join có thể giới hạn nơi nhận association, còn đường NWK có thể đổi trong lúc chạy hoặc rejoin. Chưa có cơ chế chọn Router qua lệnh điều khiển trên GW.
 
-```powershell
-python tools/build.py gw build
-python tools/build.py n1 build
-python tools/build.py n2 build
-python tools/build.py n3 build
-python tools/build.py n4 build
-```
+## Report qua Zigbee
 
-Cấu hình riêng: `python tools/build.py n1 menuconfig`.
-Nạp: `python tools/build.py gw flash monitor --port COM5` (thay `COM5` bằng cổng thực tế trong Device Manager). Thoát monitor bằng Ctrl+].
+Report JSON v1 có đúng 10 khóa, dùng đối tượng phẳng, tối đa **383 byte**. **boot_id** là counter NVS uint32 khác 0. **seq_num** là uint32. **timestamp** là uptime lúc lấy mẫu tính bằng ms, tối đa 2⁵³−1. **temperature** là số °C từ −40 đến 125 khi status=ok, hoặc null khi status=sensor_error. **node_id** nằm trong 1–4, **source_id** bằng node_id, **destination_id** bằng 0, **hop_count** hiện luôn null. Encoder và decoder nằm tại [wsn_protocol.c](main/protocol/wsn_protocol.c).
 
-Dùng USB Serial/JTAG tích hợp mặc định. Board chỉ có USB–UART cần đổi console sang UART0 trước khi build. Mạng mở join 180 giây sau khi Gateway khởi động; reboot Gateway để mở lại mà giữ nguyên mạng.
+ZCL dùng endpoint **1**, HA profile **0x0104**, cluster **0xFFF1**, command **0x00** cho mảnh report và **0x01** cho ACK. Payload là OCTET_STRING, bắt đầu bằng một byte độ dài. Frame bên trong dùng các trường sau.
 
-Kết quả build Windows + 5.4.5 mới được ghi trong [review](REVIEW_2026-12-07.md). Kết quả 5.5.1 trong tài liệu tổng quan được giữ như lịch sử; build/host tests không thay thế kiểm thử trên bo.
+| Offset | Byte | Trường |
+|---:|---:|---|
+| 0 | 1 | Phiên bản transport = 1 |
+| 1 | 1 | Node ID |
+| 2 | 4 | Boot ID, little-endian |
+| 6 | 4 | Sequence, little-endian |
+| 10 | 1 | Chỉ số mảnh từ 0 |
+| 11 | 1 | Tổng số mảnh |
+| 12 | 1–40 | Dữ liệu JSON, không kèm NUL |
 
-End Device hiện luôn thức; chưa bật Sleepy End Device. Kết quả build/host test và phạm vi cần xác nhận trên bo thật được ghi trong phần kiểm chứng của tài liệu tổng quan.
+ACK gồm 10 byte đầu của header. Mỗi report có tối đa 10 mảnh, bộ ráp có timeout **3 s**. GW ACK report mới hoặc trùng hợp lệ. Node chờ tối đa **4 s** và ghi ACK_TIMEOUT nếu hết hạn. Tầng ứng dụng gửi mỗi report một lần. Đo PDR cần tính cả tác động của phân mảnh và đối chiếu TX log với dữ liệu GW. [Mã transport](main/protocol/wsn_transport.c).
+
+## Serial v1
+
+Mỗi record là một JSON object trên một dòng. Console có thể xen log văn bản. Record **type=data** chứa 10 trường report và các trường dưới đây.
+
+| Trường | Giá trị |
+|---|---|
+| type, online | "data", true |
+| source_addr | Địa chỉ NWK của nguồn ứng dụng |
+| received_ms | Uptime GW lúc xử lý report, ms |
+| rssi, lqi | Hiện xuất null |
+| rx_unique, rx_duplicate, rx_stale | Bộ đếm của phiên boot nguồn đang theo dõi trong RAM GW |
+
+Record **type=status** có đúng bốn trường: type, node_id, online, received_ms. GW phát status Offline ban đầu cho bốn node, rồi phát khi trạng thái thay đổi. Ví dụ cho cả hai loại record có trong [README dự án](../README.md#định-dạng-bản-tin).
+
+Receiver kiểm tra Serial v1, lưu data và status trong SQLite, ánh xạ Node ID số sang N1–N4. DB giữ khóa chống trùng **run_id, node_id, boot_id, seq** và lưu nhiệt độ lỗi là NULL. Counter 64-bit và uptime GW được lưu dạng chuỗi thập phân để giữ chính xác. Format PC cũ có chế độ legacy riêng và database cũ được backup trước migration. [Hướng dẫn phần mềm PC](../Software-Test/README.md).
+
+ACK xác nhận xử lý tại GW. Khi queue Serial đầy, report có thể đã được ACK mà PC chưa lưu. Uptime node, uptime GW và UTC lúc PC nhận là ba mốc thời gian riêng. RTT lấy từ log ACK ở node gửi.
+
+## Log và giới hạn đo
+
+- **TX, ACK, ACK_TIMEOUT** tại nguồn để đếm report, đối chiếu theo node/boot/sequence và lấy RTT.
+- **LINK, ROUTE** để xem neighbor, RSSI/LQI và next hop. LQI và RSSI trong bảng neighbor mô tả liên kết tại thiết bị quan sát. Độ sâu của neighbor không xác định số hop của report. SDK 1.6.8 có RSSI trong header ZCL, còn cách lấy giá trị đại diện cho report nhiều mảnh cần xác minh.
+- **WSN_STACK** ghi số byte stack trống tối thiểu mỗi 30 s cho serial/gateway trên GW và transport trên node. Cần đo dưới tải và khi kết nối gián đoạn.
+- N3/N4 hiện luôn bật RX khi rảnh. Thời lượng pin cần đo trên bo. Chế độ Sleepy ED cần kiểm tra đồng thời chế độ nguồn, poll parent và ACK timeout.
+
+## Kết quả kiểm chứng
+
+Ngày **07/12/2026**, cả **5/5 profile** build và link thành công trên Windows với ESP-IDF 5.4.5 và flash 4 MB. Binary GW **589.008 byte**, N1/N2 **597.952 byte** mỗi profile, N3/N4 **481.088 byte** mỗi profile. Đã kiểm tra Node ID, ZCZR/ZED và kích thước app partition.
+
+- **Host C đạt**, gồm JSON, transport, ACK, network, CRC SHT40 và 20.000 đầu vào lỗi.
+- **4/4 test công cụ firmware** và **18/18 test phần mềm PC đạt**. Test contract dùng report do encoder C sinh và envelope GW do bộ test bổ sung. Bốn kịch bản Streamlit đã chạy bằng AppTest.
+- **Chưa có kết quả trên bo thật** cho SHT40/I²C, Serial đầu-cuối, RF, 2-hop, rejoin, stack dưới tải hoặc năng lượng. [Quy trình kiểm thử](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#kiểm-thử-trên-bo).
