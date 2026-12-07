@@ -1,390 +1,248 @@
-# Tổng quan project Mạng cảm biến không dây đa chặng Zigbee giám sát nhiệt độ trong tòa nhà
+# WSN Zigbee — Giám sát nhiệt độ đa chặng
 
-> **Môi trường triển khai firmware:** Windows 10/11 + Visual Studio Code + ESP-IDF **5.4.5**, target `esp32c6`, `esp-zigbee-lib 1.6.8` và `esp-zboss-lib 1.6.4`.
->
-> Bắt đầu với [hướng dẫn sử dụng và test plan](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md). Manifest/lock hiện còn cấu hình từ môi trường 5.5.1; thực hiện mục 3.5 của hướng dẫn trước khi build bằng 5.4.5. Kết quả build cũ được giữ riêng trong [Firmware_Summary](Firmware/Firmware_Summary.md), không thay cho kiểm chứng trên Windows + 5.4.5.
+Đồ án **EE4552**: xây dựng mạng cảm biến gồm 5 bo ESP32-C6, thu thập nhiệt độ từ 4 cảm biến SHT40 và hiển thị trên Dashboard máy tính. Dự án phục vụ đánh giá truyền thông 1-hop/2-hop, độ tin cậy, phục hồi kết nối và tiêu thụ năng lượng.
 
-## 1. Tổng quan và mục tiêu
+**Công nghệ:** ESP-IDF 5.4.5 · ESP Zigbee 1.6.8 · ZBOSS 1.6.4 · Python · SQLite · Streamlit.
 
-### 1.1. Mô tả project
+> **Trạng thái ngày 07/12/2026:** **5/5 profile firmware build/link đạt** trên ESP-IDF 5.4.5, flash 4 MB; đã đồng bộ Serial v1 với phần mềm PC; **18/18** kiểm thử phần mềm đạt, bao gồm Dashboard. Chưa xác nhận hoạt động trên bo thật, 2-hop, rejoin hoặc thời lượng pin. Kết quả build từng profile được ghi tại [nhật ký kiểm chứng](Firmware/REVIEW_2026-12-07.md).
 
-**Thiết kế và đánh giá mạng cảm biến không dây đa chặng dạng Mesh để giám sát nhiệt độ trong tòa nhà.**
+## Nội dung
 
-### 1.2. Bài toán
+- [Kiến trúc hệ thống](#kiến-trúc-hệ-thống)
+- [Topology và vai trò](#topology-và-vai-trò)
+- [Luồng truyền thông](#luồng-truyền-thông)
+- [Định dạng bản tin](#định-dạng-bản-tin)
+- [Chạy demo Dashboard](#chạy-demo-dashboard)
+- [Triển khai firmware và kết nối bo](#triển-khai-firmware-và-kết-nối-bo)
+- [Kiểm thử và giới hạn](#kiểm-thử-và-giới-hạn)
+- [Cấu trúc repository](#cấu-trúc-repository)
 
-Xây dựng một mạng cảm biến không dây để thu thập nhiệt độ tại nhiều vị trí/phòng trong một tòa nhà. Các nút cảm biến truyền dữ liệu về một Gateway thông qua mạng không dây đa chặng. Khi một nút ở xa Gateway không thể truyền trực tiếp, dữ liệu sẽ được chuyển tiếp qua các nút trung gian.
+## Kiến trúc hệ thống
 
-Hệ thống cần đáp ứng các yêu cầu chính:
-
-- Thu thập nhiệt độ tại nhiều vị trí trong tòa nhà.
-- Truyền dữ liệu từ các nút cảm biến về Gateway qua một hoặc nhiều chặng.
-- Tổ chức mạng theo kiến trúc Zigbee, sử dụng các vai trò Coordinator, Router và End Device.
-- Gateway tiếp nhận dữ liệu và chuyển dữ liệu tới máy tính để hiển thị/giám sát.
-- Đánh giá khả năng truyền tin và hoạt động của mạng thông qua các chỉ số như PDR, RTT, RSSI, LQI, độ trễ, khả năng phục hồi và mức tiêu thụ năng lượng.
-
-### 1.3. Mục tiêu triển khai
-
-Nhóm dự kiến xây dựng mô hình gồm **5 bo mạch ESP32-C6**, trong đó:
-
-- 1 nút làm Gateway/ Zigbee Coordinator, khởi tạo và quản lý mạng Zigbee, thu thập dữ liệu.
-- 2 nút làm Router, đo nhiệt độ và duy trì khả năng nhận, chuyển tiếp dữ liệu từ node khác.
-- 2 nút làm End Device, đo nhiệt độ và gửi dữ liệu.
-
-Các nút cảm biến đo nhiệt độ sử dụng STH40.
-
-Mục tiêu mạng là kiểm chứng được cả truyền trực tiếp một chặng (1-hop) và truyền qua nút trung gian hai chặng (2-hop). Nhóm cũng cần kiểm tra thực tế khả năng định tuyến, chuyển tiếp dữ liệu và phục hồi khi một nút hoặc liên kết bị mất.
-
----
-
-## 2. Kiến trúc tổng thể của hệ thống
-
-### 2.1. Sơ đồ topology
-
-```text
-                    Máy tính hiển thị Dashboard
-                            |
-                     USB Serial
-                            |
-                    ESP32-C6 Gateway
-                     Coordinator
-                       /       \
-                      /         \
-             ESP32-C6 N1       ESP32-C6 N2
-                Router            Router
-               + SHT40           + SHT40
-                  |                 |
-             ESP32-C6 N3       ESP32-C6 N4
-              End Device        End Device
-               + SHT40           + SHT40
+```mermaid
+flowchart LR
+    subgraph FIELD["Thiết bị cảm biến"]
+        S["SHT40"] -->|I²C 100 kHz| MCU["ESP32-C6<br/>Router hoặc End Device"]
+    end
+    subgraph NETWORK["Mạng Zigbee"]
+        MCU -->|Report JSON chia mảnh| R["Router trung gian<br/>Chuyển tiếp tầng NWK"]
+        R --> GW["ESP32-C6 Coordinator<br/>Ráp gói · kiểm tra · ACK"]
+        MCU -. Đường trực tiếp nếu có .-> GW
+    end
+    subgraph PC["Máy tính"]
+        GW -->|USB Serial · JSONL| RX["gateway.py<br/>Kiểm schema · chống trùng"]
+        RX --> DB[("SQLite<br/>Report và trạng thái")]
+        RX --> LOG["Raw log JSONL"]
+        DB --> UI["Streamlit Dashboard<br/>Nhiệt độ · Online · CSV"]
+    end
 ```
 
-Luồng dữ liệu dự kiến:
+**Gateway trên bo** là Zigbee Coordinator. **Receiver trên PC** là chương trình `gateway.py`; chương trình này đọc Serial, không tạo mạng Zigbee. Dashboard đọc SQLite và không trực tiếp điều khiển radio.
+
+## Topology và vai trò
+
+```mermaid
+flowchart BT
+    N3["N3 · End Device<br/>SHT40 · nguồn pin dự kiến"] -->|Nhánh 2-hop mục tiêu| N1["N1 · Router<br/>SHT40 · nguồn ổn định"]
+    N4["N4 · End Device<br/>SHT40 · nguồn pin dự kiến"] -->|Nhánh 2-hop mục tiêu| N2["N2 · Router<br/>SHT40 · nguồn ổn định"]
+    N1 -->|1-hop mục tiêu| GW["GW · Coordinator<br/>Node ID 0"]
+    N2 -->|1-hop mục tiêu| GW
+    N1 <-. Liên kết dự phòng cần kiểm chứng .-> N2
+    GW -->|USB Serial| PC["PC · Receiver và Dashboard"]
+```
+
+- **GW / profile `gw`:** khởi tạo hoặc khôi phục mạng, nhận report, theo dõi trạng thái và xuất Serial. Không có cảm biến.
+- **N1, N2 / `n1`, `n2`:** Router, vừa đo nhiệt độ vừa chuyển tiếp traffic ở tầng Zigbee. Cần nguồn ổn định.
+- **N3, N4 / `n3`, `n4`:** End Device, đo và gửi report; không chuyển tiếp dữ liệu của node khác. Hiện vẫn luôn thức, chưa có Sleepy ED.
+
+Các tuyến N3→N1→GW và N4→N2→GW là **topology thí nghiệm mục tiêu**. Firmware chưa ép parent; Zigbee có thể chọn đường khác. Parent/depth không chứng minh số hop của từng report. Muốn công bố 2-hop hoặc Mesh dự phòng phải có log parent/route hoặc packet capture trong cửa sổ đo.
+
+## Luồng truyền thông
+
+```mermaid
+sequenceDiagram
+    participant S as SHT40
+    participant ED as Node cảm biến
+    participant R as Router (nếu đa chặng)
+    participant GW as Coordinator
+    participant PC as Receiver PC
+    participant DB as SQLite
+    participant UI as Dashboard
+    ED->>S: Đọc mẫu I²C, chu kỳ mặc định 5 s
+    S-->>ED: Dữ liệu và CRC
+    Note over ED: CRC/sensor lỗi → status=sensor_error, temperature=null
+    ED->>R: Report mỗi 10 s · JSON v1 chia mảnh
+    R->>GW: Zigbee NWK chuyển tiếp
+    Note over GW: Ráp gói ≤ 3 s; kiểm schema và boot/sequence
+    GW-->>R: ACK ứng dụng cho report mới hoặc trùng hợp lệ
+    R-->>ED: ACK (node chờ tối đa 4 s)
+    Note over ED: ACK timeout: ghi log, không retry report ở ứng dụng
+    GW->>PC: Record data mới và các sự kiện status
+    PC->>DB: Lưu report/status; giữ raw log riêng
+    UI->>DB: Đọc run được chọn khi tải/làm mới
+    DB-->>UI: Nhiệt độ, trạng thái và lịch sử
+```
+
+ACK xác nhận report tại GW, **không xác nhận SQLite đã lưu hay Dashboard đã hiển thị**. GW có thể mất record trên đường Serial khi queue đầy. Mất ACK cũng không đồng nghĩa report chưa tới GW.
+
+```mermaid
+flowchart TD
+    IN["Dòng Serial"] --> RAW["Lưu raw log với thời gian UTC của PC"]
+    RAW --> CHECK{JSON và schema hợp lệ?}
+    CHECK -->|Không| DROP["Ghi lý do bỏ qua · tiếp tục đọc"]
+    CHECK -->|Có| TYPE{Loại record}
+    TYPE -->|status| EVENT["Lưu sự kiện Online hoặc Offline"]
+    TYPE -->|data| DEDUP{Trùng run, node, boot, seq?}
+    DEDUP -->|Có| DUP["Không thêm report hoặc làm mới trạng thái"]
+    DEDUP -->|Không| SENSOR{status cảm biến}
+    SENSOR -->|ok| VALUE["Lưu nhiệt độ hợp lệ"]
+    SENSOR -->|sensor_error| NULL["Lưu nhiệt độ NULL · node vẫn có thể Online"]
+    VALUE --> UI["Dashboard và CSV"]
+    NULL --> UI
+    EVENT --> UI
+```
 
-- N1 → Gateway: 1-hop.
-- N2 → Gateway: 1-hop.
-- N3 → N1 → Gateway: 2-hop.
-- N4 → N2 → Gateway: 2-hop.
+## Định dạng bản tin
 
-Trong mô hình này, N1 và N2 đóng vai trò Router, vừa đo nhiệt độ vừa có khả năng chuyển tiếp gói tin của các nút con. N3 và N4 là End Device, chủ yếu thu thập dữ liệu và gửi về Parent Router.
+Qua sóng dùng **JSON v1 đúng 10 trường**; GW ráp gói rồi thêm metadata khi xuất Serial. Mỗi record Serial là **một JSON object trên một dòng**. Firmware log có thể xen giữa các dòng JSON.
 
-**Lưu ý về topology:** Hai nhánh N1–Gateway và N2–Gateway cùng các nút con tương ứng tạo thành cấu trúc phân cấp giống cây nếu không có liên kết thay thế giữa các Router. Để chứng minh khả năng Mesh có đường đi dự phòng, cần tạo và kiểm tra thêm các liên kết phù hợp giữa các Router hoặc giữa Router với các nút khác, sau đó thử nghiệm khi một tuyến bị mất. Vì vậy, nhóm cần phân biệt rõ giữa mô hình đa chặng dạng cây và Mesh có khả năng định tuyến thay thế.
+Ví dụ report từ N3 trước khi GW thêm metadata:
 
-### 2.2. Phân công vai trò các nút
+```json
+{"v":1,"node_id":3,"boot_id":7,"seq_num":17,"timestamp":120000,"temperature":26.50,"status":"ok","hop_count":null,"source_id":3,"destination_id":0}
+```
 
-| Nút | Phần cứng | Vai trò Zigbee | Chức năng |
-|---|---|---|---|
-| GW | ESP32-C6 | Coordinator | Khởi tạo mạng, quản lý việc tham gia mạng, nhận dữ liệu và chuyển tiếp lên máy tính |
-| N1 | ESP32-C6 + SHT40 | Router | Đo nhiệt độ, tham gia định tuyến và chuyển tiếp dữ liệu từ N3 |
-| N2 | ESP32-C6 + SHT40 | Router | Đo nhiệt độ, tham gia định tuyến và chuyển tiếp dữ liệu từ N4 |
-| N3 | ESP32-C6 + SHT40 | End Device | Đo nhiệt độ và gửi dữ liệu qua N1 |
-| N4 | ESP32-C6 + SHT40 | End Device | Đo nhiệt độ và gửi dữ liệu qua N2 |
+Ví dụ dòng Serial GW→PC, được receiver hiện tại chấp nhận:
 
-Tổng cộng:
+```json
+{"v":1,"node_id":3,"boot_id":7,"seq_num":17,"timestamp":120000,"temperature":26.50,"status":"ok","hop_count":null,"source_id":3,"destination_id":0,"type":"data","online":true,"source_addr":31424,"received_ms":121000,"rssi":null,"lqi":null,"rx_unique":18,"rx_duplicate":0,"rx_stale":0}
+```
 
-- 5 × ESP32-C6-WROOM-1-N8.
-- 4 × cảm biến nhiệt độ SHT40.
-- Phân công: 1 Gateway/Coordinator, 2 Router và 2 End Device.
+Khi lỗi cảm biến, cùng schema data sử dụng `"status":"sensor_error"` và `"temperature":null`. Sự kiện mất kết nối là record riêng, không có `v`:
 
-### 2.3. Luồng dữ liệu từ cảm biến đến Dashboard
+```json
+{"type":"status","node_id":3,"online":false,"received_ms":156000}
+```
 
-1. SHT40 đo nhiệt độ tại nút cảm biến.
-2. Firmware của ESP32-C6 đọc dữ liệu qua giao tiếp I²C.
-3. Nút tạo gói dữ liệu ứng dụng, bao gồm ID nút(node_id), số thứ tự gói(seq_num), thời điểm đo(timestamp), nhiệt độ (temp), số chặng truyền (hop_count), nút nguồn gửi dữ liệu (source_id), nút đích (destination_id) và trạng thái(status).
-4. End Device gửi gói tin tới Parent Router; Router gửi dữ liệu của chính nó và chuyển tiếp các gói tin cần thiết trong mạng.
-5. Zigbee Network Layer đảm nhiệm việc định tuyến và chuyển tiếp gói tin ở tầng mạng.
-6. Coordinator/Gateway nhận dữ liệu ứng dụng.
-7. Gateway kiểm tra dữ liệu, loại bỏ gói trùng nếu cần, cập nhật trạng thái các nút.
-8. Gateway chuyển dữ liệu sang máy tính qua USB Serial.
-9. Dashboard hiển thị nhiệt độ và trạng thái hoạt động của từng nút, yêu cầu hiển thị ở trạng thái Online/Offline
+Các ví dụ trên minh họa contract, không phải số đo thực nghiệm.
 
----
+- `node_id`: 1–4; Python ánh xạ sang N1–N4 để hiển thị. `seq_num → seq`, `temperature → temp_c`, `timestamp → node_uptime_ms` là tên cột nội bộ.
+- `boot_id` và `seq_num`: phân biệt phiên khởi động và chống trùng. DB dùng khóa `(run_id, node_id, boot_id, seq)`.
+- `timestamp`: uptime lúc lấy mẫu, ms. `received_ms`: uptime GW. `received_at`: UTC do PC tạo; không trừ hai uptime để tính RTT.
+- `hop_count`, `rssi`, `lqi`: hiện null trên Serial khi chưa có phép đo được xác nhận. `source_addr` là địa chỉ nguồn report, không phải relay.
+- RTT hiện nằm trong log ACK tại node gửi; Dashboard không tự điền RTT cho dữ liệu thật.
+
+Chi tiết schema, khác biệt trước sửa và quyết định đồng bộ: [Contract Serial v1](Firmware/MESSAGE_FORMAT_PROPOSAL.md).
+
+## Chạy demo Dashboard
+
+Không cần ESP32 hoặc cảm biến. Chạy từ thư mục gốc repository trên Windows PowerShell, dùng Python 3.10 trở lên:
 
-## 3. Lựa chọn phần cứng và công nghệ truyền thông
+```powershell
+cd Software-Test
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe gateway.py --demo-failover --run-id DEMO_README_001
+.\.venv\Scripts\python.exe -m streamlit run dashboard.py
+```
 
-### 3.1. Vi điều khiển: ESP32-C6-WROOM-1-N8
+Mở địa chỉ do Streamlit hiển thị, thường là [localhost:8501](http://localhost:8501). Chọn run `DEMO_README_001`. Khi chạy demo lần khác, dùng Run ID mới để tránh gộp các lần thử.
 
-MCU ESP32-C6 là vi điều khiển tích hợp kết nối IEEE 802.15.4, phù hợp để triển khai Zigbee, đồng thời có Wi-Fi 6 và Bluetooth LE. Nhờ đó, hệ thống có thể dùng IEEE 802.15.4/Zigbee cho mạng cảm biến và sử dụng UST Serial cho kết nối Gateway với máy tính.
+**Kịch bản demo:** 20 chu kỳ, mỗi chu kỳ 10 s; bỏ một report N1; N2 ngừng gửi từ chu kỳ 11; N4 mất hai chu kỳ rồi có annotation chuyển parent N2→N1. Mẫu cuối N3 bị lỗi cảm biến. Có **67 report và 2 sự kiện status**; bảng sự kiện còn lưu các data event để tính trạng thái.
 
-ESP32-C6 có thể được lập trình bằng ESP-IDF và ESP Zigbee SDK của Espressif. SDK cung cấp nền tảng để xây dựng các thiết bị Zigbee với vai trò Coordinator, Router và End Device.
+Dashboard hiển thị:
 
-### 3.2. Cảm biến nhiệt độ: SHT40
+- Bốn ô node với đúng vai trò: N1/N2 Router; N3/N4 End Device.
+- Ở cuối demo: N1 khoảng **28,10 °C**, N2 **Offline** với mẫu cũ **27,70 °C**, N3 **Lỗi cảm biến / --**, N4 khoảng **29,90 °C**.
+- Biểu đồ nhiệt độ hợp lệ, lịch sử report, sự kiện Online/Offline và nút xuất CSV riêng.
+- Tuyến demo N4 chuyển N2→N1 được ghi rõ là mô phỏng. Report v1 vẫn giữ `hop_count=null`; annotation chỉ được thêm vào DB demo.
 
-SHT40 được sử dụng để đo nhiệt độ tại bốn nút cảm biến. Cảm biến giao tiếp với ESP32-C6 thông qua I²C.
+Demo dùng thời điểm cuối dữ liệu làm mốc hiển thị để xem lại được kịch bản. Dữ liệu thật dùng giờ hiện tại của PC. Bấm **Làm mới dữ liệu** để cập nhật trang; Dashboard chưa tự polling.
 
-Cần kiểm tra:
+Muốn demo không mất Router:
 
-- Kết nối nguồn và mức logic phù hợp.
-- Địa chỉ I²C và khả năng giao tiếp.
-- Đọc nhiệt độ ổn định.
-- Tần suất lấy mẫu và gửi dữ liệu.
-- Sai khác giữa các cảm biến khi đặt trong cùng điều kiện môi trường.
+```powershell
+.\.venv\Scripts\python.exe gateway.py --demo --run-id DEMO_NORMAL_001
+```
 
-### 3.3. Công nghệ RF: Zigbee trên IEEE 802.15.4
+SQLite nằm tại `Software-Test/wsn.db`; raw log tại `Software-Test/logs/<run-id>.jsonl`. Receiver tự backup DB legacy trước migration; không cần xóa dữ liệu cũ. Đầu vào legacy chỉ nhận khi chọn `--schema legacy`, không tự nhận lẫn với firmware v1.
 
-Nhóm lựa chọn Zigbee hoạt động trên nền IEEE 802.15.4 ở băng tần 2.4 GHz.
+## Triển khai firmware và kết nối bo
 
-Các lý do chính:
+**Phần cứng:** 5 ESP32-C6, 4 SHT40; mặc định flash **4 MB**, SDA GPIO6, SCL GPIO7, bus 100 kHz. Chọn địa chỉ sensor trong menuconfig: AD1B `0x44`, BD1B `0x45`, CD1B `0x46`. Cần pull-up ngoài và kiểm pinout/mạch nguồn theo [checklist PCB](Hardware/README.md).
 
-1. **Phù hợp với mạng đa chặng:** Zigbee hỗ trợ Coordinator, Router và End Device. Router có thể tham gia chuyển tiếp gói tin, giúp mở rộng phạm vi phủ sóng qua nhiều chặng.
-2. **Phù hợp với lưu lượng dữ liệu nhỏ:** Với tốc độ PHY 250 kbps ở băng tần 2.4 GHz là đủ cho lưu lượng dự kiến của hệ thống.
-3. **Hỗ trợ thiết bị công suất thấp:** End Device có thể hoạt động theo cơ chế Sleepy End Device để giảm năng lượng tiêu thụ. Router cần duy trì khả năng nhận và chuyển tiếp nên thường phải hoạt động liên tục.
-4. **Tích hợp trên ESP32-C6:** ESP32-C6 có radio IEEE 802.15.4 và được hỗ trợ bởi ESP Zigbee SDK, do đó không cần bổ sung một module RF Zigbee rời.
-5. **Phù hợp với mô hình trong tòa nhà:** Có thể bố trí Router trung gian để đưa dữ liệu từ các phòng ở xa về Gateway. Tuy nhiên, tường, vật cản và nhiễu Wi-Fi 2.4 GHz có thể ảnh hưởng đến chất lượng liên kết nên cần khảo sát thực tế.
+Trong ESP-IDF Terminal đã kích hoạt **5.4.5**:
 
-Ví dụ ước lượng lưu lượng ứng dụng: giả sử mỗi nút gửi khoảng 32 byte mỗi 10 giây, với 4 nút cảm biến thì tổng payload trung bình là:
+```powershell
+cd Firmware
+python tools/build.py gw build
+python tools/build.py n1 build
+python tools/build.py n2 build
+python tools/build.py n3 build
+python tools/build.py n4 build
+python tools/build.py gw flash monitor --port COM5
+```
 
-\[
-R = \frac{32 \times 8 \times 4}{10} = 102.4\ \text{bit/s}
-\]
+Mỗi profile có sdkconfig/build riêng. Với build cũ, vào `python tools/build.py <node> menuconfig` chọn flash 4 MB; sửa defaults không ghi đè sdkconfig đã tồn tại. Thay COM theo Device Manager, nạp đúng profile cho từng bo. Không chạy monitor và receiver cùng một cổng.
 
-Đây chỉ là lưu lượng payload ứng dụng, chưa tính overhead của các tầng giao thức, ACK và các gói quản lý mạng.
+Sau khi đóng monitor, mở terminal Python tại `Software-Test`:
 
-### 3.4. So sánh Zigbee với một số công nghệ RF khác
+```powershell
+.\.venv\Scripts\python.exe gateway.py --port COM5 --baud 115200 --run-id RF_001
+.\.venv\Scripts\python.exe -m streamlit run dashboard.py
+```
 
-| Công nghệ | Ưu điểm | Hạn chế đối với đề tài | Đánh giá |
-|---|---|---|---|
-| Zigbee | Hỗ trợ mạng Mesh/đa chặng; có Router chuyển tiếp; phù hợp dữ liệu cảm biến nhỏ; hỗ trợ thiết bị công suất thấp | Hoạt động ở 2.4 GHz nên chịu ảnh hưởng của Wi-Fi và vật cản; cần cấu hình và kiểm thử mạng | Phù hợp nhất với mục tiêu hiện tại |
-| Wi-Fi | Băng thông cao; dễ kết nối Gateway với PC hoặc mạng IP | Wi-Fi AP/Station thông thường không tự tạo mạng Mesh đa chặng; tiêu thụ năng lượng thường cao hơn | Phù hợp cho Gateway-to-PC hơn là mạng cảm biến đa chặng |
-| LoRaWAN | Tầm truyền xa; phù hợp dữ liệu nhỏ và thiết bị pin | Kiến trúc phổ biến là Star-of-Stars, không hướng tới Router Mesh đa chặng | Không khớp trực tiếp với yêu cầu Mesh |
-| Thread | Dựa trên IEEE 802.15.4; hỗ trợ IPv6 và mạng Mesh; tiêu thụ năng lượng thấp | Hướng tới hệ sinh thái IP/Border Router; các lợi ích IPv6 không phải trọng tâm của mô hình nhỏ này | Là lựa chọn thay thế đáng cân nhắc |
-| Bluetooth Mesh | Hỗ trợ mạng nhiều nút và cơ chế chuyển tiếp; có cơ chế Low Power Node | Cơ chế provisioning, model và vận hành có thể làm tăng độ phức tạp triển khai | Có thể dùng nhưng không trực tiếp khớp với kiến trúc Zigbee đã chọn |
+Chạy hai lệnh trong **hai terminal** vì receiver chạy liên tục. Mạng mở join 180 s sau khi GW khởi động; chưa có lệnh Serial mở lại. Chu kỳ mặc định lấy mẫu/report/Offline là **5 s / 10 s / 35 s**. Khi đổi chu kỳ, điều chỉnh timeout firmware và Dashboard tương ứng.
 
-**Kết luận lựa chọn:** Zigbee là lựa chọn phù hợp nhất với các ràng buộc của đề tài: dữ liệu nhiệt độ nhỏ, cần truyền đa chặng, cần Router chuyển tiếp và phần cứng ESP32-C6 hỗ trợ IEEE 802.15.4. Điều này không có nghĩa Zigbee luôn tốt hơn Thread, Bluetooth Mesh, Wi-Fi hay LoRaWAN trong mọi ứng dụng; kết luận chỉ áp dụng cho mục tiêu và cấu hình của dự án này.
+Xem [hướng dẫn triển khai và test plan](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md) để commissioning, capture log và kiểm thử từng bước.
 
-### 3.5. Nguồn cấp
+## Kiểm thử và giới hạn
 
-Định hướng ban đầu là sử dụng pin 18650 kết hợp LDO cho các nút cảm biến. Tuy nhiên, cần đánh giá riêng theo vai trò:
+Tại thư mục gốc, sau khi cài dependency PC:
 
-- **End Device:** Có thể ngủ giữa các lần đo/gửi nếu cấu hình Sleepy End Device phù hợp, do đó có tiềm năng tiết kiệm năng lượng.
-- **Router:** Cần sẵn sàng nhận và chuyển tiếp gói tin, thường phải duy trì radio hoạt động nên tiêu thụ năng lượng cao hơn End Device, sử dụng apdapter nhằm cấp nguồn liên tục.
-- **Coordinator/Gateway:** Cần cấp nguồn ổn định và liên tục, vì đây là nút trung tâm của mạng.
+```powershell
+python Firmware/tests/test_tools.py
+$env:CJSON_DIR = 'C:/Espressif/frameworks/esp-idf-v5.4.5/components/json/cJSON'
+Software-Test/.venv/Scripts/python.exe -m unittest discover -s Software-Test -v
+```
 
-Cần đo dòng tiêu thụ thực tế của từng loại nút ở các trạng thái hoạt động khác nhau trước khi ước lượng thời lượng pin.
----
+Test contract biên dịch encoder firmware C bằng **GCC host**; đặt `CJSON_DIR` theo máy của bạn. Thiếu GCC/cJSON hoặc Streamlit thì test tương ứng báo skip, không được tính là đã kiểm chứng. Host tests C đầy đủ và test trên bo được mô tả trong [Firmware Summary](Firmware/Firmware_Summary.md).
 
-## 4. Thiết kế mạng Zigbee và giao thức dữ liệu
+**Đã kiểm chứng trên PC:** parser v1, data/status/null, duplicate/reboot/wrap, buffer Serial, migration có backup, encoder C và 4 kịch bản Dashboard. Chưa kiểm chứng I²C/RF trên hardware.
 
-### 4.1. Các vai trò trong mạng
+**Giới hạn cần ghi trong báo cáo:**
 
-- **Coordinator:** Khởi tạo mạng Zigbee, lựa chọn các tham số mạng, cho phép thiết bị tham gia và đóng vai trò điểm tập trung dữ liệu.
-- **Router:** Tham gia mạng, duy trì khả năng nhận gói tin và chuyển tiếp gói tin ở tầng mạng.
-- **End Device:** Tham gia mạng thông qua Parent Router, chủ yếu gửi/nhận dữ liệu ứng dụng và có thể ngủ để tiết kiệm năng lượng nếu được cấu hình phù hợp.
+- JSON chia mảnh 40 byte payload/mảnh; PDR chịu ảnh hưởng phân mảnh, timeout và tầng truyền. Không tự động retry report ở ứng dụng.
+- Tỷ lệ nhận theo khoảng sequence trên Dashboard là **ước lượng**, bỏ sót mất gói ở đầu/cuối cửa sổ. PDR thực nghiệm cần TX log và cửa sổ đo thống nhất.
+- Chọn parent không khóa tuyến mesh; mất Router/rejoin cần đo độc lập. Không suy hop từ depth hoặc ID node.
+- End Device hiện luôn thức. Chưa có đo dòng hoặc cam kết thời lượng pin 18650.
+- Log `WSN_STACK` mỗi 30 s hỗ trợ đo mức stack trống nhỏ nhất trên bo; build thành công không chứng minh đủ stack trong mọi kịch bản.
 
-### 4.2. Thiết kế gói dữ liệu ứng dụng
+## Cấu trúc repository
 
-Cấu trúc gói dữ liệu truyền đi dạng json gồm các trường dữ liệu sau:
+```text
+Firmware/                 Firmware ESP-IDF, cấu hình 5 bo, host tests và công cụ
+  main/                   Sensor, protocol, transport, network, Zigbee, Serial
+  config/                 Profile gw, n1, n2, n3, n4
+  tools/                  Build từng bo và capture Serial
+  tests/                  Test C, fixture encoder, test công cụ Python
+Software-Test/            Receiver, SQLite, Dashboard và kiểm thử
+  gateway.py              Serial receiver, migration và demo
+  protocol.py             Validator Serial v1/legacy và buffer dòng
+  dashboard.py            Giao diện Streamlit
+  dashboard_logic.py      Logic trạng thái và khoảng sequence
+Hardware/                 Checklist PCB/BOM; chưa có schematic hoàn chỉnh
+docs/PROJECT_PLAN.md      Kế hoạch và phạm vi đồ án lưu trữ
+```
 
-| Trường | Ý nghĩa | Mục đích |
-|---|---|---|
-| Node ID | Định danh nút gửi | Xác định nút cảm biến |
-| Hope Count | Số chặng truyền |
-| Source ID | Nút nguồn gửi dữ liệu |
-| Destination ID | Nút đích |
-| Sequence Number | Số thứ tự gói tin | Phát hiện gói trùng hoặc gói bị thiếu |
-| Timestamp | Thời điểm đo hoặc gửi | Phân tích thời gian và độ trễ |
-| Temperature | Giá trị nhiệt độ | Dữ liệu đo chính |
-| Status | Trạng thái cảm biến/nút | Phát hiện lỗi hoặc dữ liệu không hợp lệ |
+## Tài liệu và lộ trình
 
-### 4.3. Chu kỳ lấy mẫu và truyền dữ liệu ban đầu
+- [Hướng dẫn triển khai, đo kiểm và nghiệm thu](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md)
+- [Kiến trúc firmware](Firmware/Firmware_Summary.md)
+- [Contract bản tin đã duyệt](Firmware/MESSAGE_FORMAT_PROPOSAL.md)
+- [Nhật ký review và kiểm chứng](Firmware/REVIEW_2026-12-07.md)
+- [Hướng dẫn phần mềm PC](Software-Test/README.md)
+- [Checklist PCB và nguồn](Hardware/README.md)
+- [Kế hoạch đồ án và các mốc tuần](docs/PROJECT_PLAN.md)
 
-Thông số khởi đầu để thử nghiệm:
-
-- Chu kỳ lấy mẫu nhiệt độ: 5 giây.
-- Chu kỳ gửi dữ liệu: 10 giây.
-- Timeout để đánh dấu nút Offline: có thể bắt đầu thử với 35 giây.
-
-Các thông số trên là giá trị ban đầu để xây dựng và kiểm thử, không phải thông số tối ưu cố định. Có thể điều chỉnh theo tốc độ cập nhật mong muốn, độ tin cậy của mạng và mức tiêu thụ năng lượng.
-
-### 4.4. Xử lý dữ liệu tại Gateway
-
-Gateway có thể thực hiện các chức năng:
-
-1. Nhận gói dữ liệu từ các nút.
-2. Kiểm tra định dạng và trạng thái dữ liệu.
-3. Dùng cặp `Node ID + Sequence Number` để nhận diện gói trùng.
-4. Lưu thời điểm nhận gói gần nhất của từng nút.
-5. Cập nhật trạng thái Online/Offline theo timeout.
-6. Chuyển dữ liệu hợp lệ lên máy tính/Dashboard.
-
-### 4.5. Định tuyến và kiểm chứng truyền đa chặng
-
-ESP Zigbee SDK và Zigbee Network Layer đảm nhiệm các chức năng định tuyến/chuyển tiếp ở tầng mạng. 
-
-Cần phân biệt hai việc:
-
-- **Chuyển tiếp ở tầng mạng:** Router chuyển tiếp gói tin theo cơ chế của Zigbee.
-- **Nhận dữ liệu ứng dụng:** Callback ứng dụng tại Router không nhất thiết được gọi cho mọi gói tin mà Router chỉ chuyển tiếp ở tầng mạng.
-
-Do đó, để chứng minh N3 thực sự truyền qua N1 trước khi tới Gateway, không nên chỉ dựa vào log callback ứng dụng của N1. Có thể kiểm chứng bằng thông tin parent/neighbor/route của mạng, log phù hợp ở tầng mạng hoặc dùng bộ sniff IEEE 802.15.4/Zigbee để quan sát đường đi của gói tin.
-
-### 4.6. Kênh truyền và nhiễu
-
-Zigbee 2.4 GHz có các kênh 11–26. Nhóm nên khảo sát mức độ sử dụng/nhiễu của Wi-Fi tại khu vực thử nghiệm rồi lựa chọn kênh phù hợp. Không nên mặc định một kênh luôn tốt nhất cho mọi môi trường.
-
----
-
-## 5. Kế hoạch triển khai theo các giai đoạn
-
-Kế hoạch dự kiến kéo dài **13 tuần**, chia thành ba nhóm công việc chính.
-
-### 5.1. SV1 – Phần cứng và nguồn
-
-| Thời gian | Công việc | Kết quả cần đạt |
-|---|---|---|
-| Tuần 1–4 | Khảo sát ESP32-C6, SHT40, pin 18650 và LDO; thiết kế sơ đồ khối, sơ đồ kết nối và phương án nguồn | Chốt cấu hình phần cứng và thiết kế nguyên lý |
-| Tuần 5–7 | Lắp ráp 5 nút; tích hợp 4 cảm biến SHT40; kiểm tra I²C, nguồn cấp và dòng tiêu thụ | Các nút phần cứng hoạt động độc lập |
-| Tuần 8–10 | Hoàn thiện bố trí phần cứng, kiểm tra hoạt động trong điều kiện triển khai mô phỏng | Bộ nút ổn định để tích hợp toàn hệ thống |
-| Tuần 11–13 | Đo dòng tiêu thụ, đánh giá năng lượng và ước lượng thời lượng pin; hoàn thiện tài liệu phần cứng | Báo cáo phần cứng và năng lượng |
-
-### 5.2. SV2 – RF, kiến trúc mạng và firmware
-
-| Thời gian | Công việc | Kết quả cần đạt |
-|---|---|---|
-| Tuần 1–2 | So sánh Zigbee với Thread, Bluetooth Mesh, Wi-Fi và LoRaWAN; đưa ra lý do lựa chọn | Báo cáo khảo sát và lựa chọn công nghệ RF |
-| Tuần 2–3 | Nghiên cứu IEEE 802.15.4, các tầng PHY/MAC/NWK/APS/ZDO, vai trò thiết bị và ESP Zigbee SDK | Nắm được kiến trúc giao thức và môi trường phát triển |
-| Tuần 3–4 | Thiết kế topology, các đường truyền dự kiến và định dạng gói dữ liệu | Sơ đồ mạng và đặc tả packet |
-| Tuần 5 | Xây dựng firmware Coordinator: khởi tạo mạng, PAN ID, channel, bảo mật và cho phép thiết bị tham gia | Coordinator tạo và quản lý mạng |
-| Tuần 5–6 | Xây dựng firmware Router/End Device; kết nối SHT40, đọc nhiệt độ và gửi dữ liệu | Các loại nút có thể tham gia mạng và gửi dữ liệu |
-| Tuần 6 | Kiểm tra truyền 1-hop từ N1 và N2 về Gateway | Truyền trực tiếp hoạt động |
-| Tuần 7 | Nghiên cứu và kiểm chứng cơ chế NWK routing/forwarding | Có bằng chứng về cơ chế chuyển tiếp |
-| Tuần 8 | Tích hợp 5 nút và kiểm chứng truyền 2-hop | N3→N1→GW và N4→N2→GW hoạt động |
-| Tuần 8–10 | Bổ sung lọc gói trùng, quản lý trạng thái nút, heartbeat/timeout và xử lý Offline | Dữ liệu và trạng thái nút được quản lý |
-| Tuần 10 | Kiểm thử lỗi, mất Router, mất End Device, rejoin và phục hồi tuyến | Đánh giá được hành vi khi mạng có sự cố |
-| Tuần 11–12 | Đánh giá PDR, RTT, RSSI/LQI, tải mạng, khoảng cách và vật cản; so sánh 1-hop với 2-hop | Bộ kết quả đánh giá hiệu năng |
-| Tuần 13 | Chuẩn hóa mã nguồn, hướng dẫn build/flash, log và video minh họa | Firmware và tài liệu hoàn chỉnh |
-
-### 5.3. SV3 – Gateway, Dashboard và kiểm thử hệ thống
-
-| Thời gian | Công việc | Kết quả cần đạt |
-|---|---|---|
-| Tuần 1–4 | Thiết kế kiến trúc Gateway–PC, giao diện trao đổi dữ liệu và kế hoạch kiểm thử | Đặc tả giao tiếp và thiết kế Dashboard |
-| Tuần 5–7 | Xây dựng phần nhận dữ liệu tại Gateway, giao tiếp với PC và Dashboard cơ bản | PC nhận và hiển thị được dữ liệu |
-| Tuần 8–10 | Tích hợp toàn hệ thống, hiển thị nhiệt độ theo nút và trạng thái Online/Offline | Hệ thống hoạt động đồng bộ |
-| Tuần 11–13 | Kiểm thử tổng thể, tạo đồ thị kết quả, quay video demo và hoàn thiện báo cáo | Báo cáo và sản phẩm trình diễn |
-
-### 5.4. Các mốc kiểm tra chính
-
-| Mốc | Thời gian | Tiêu chí |
-|---|---|---|
-| Design Review | Tuần 4 | Có sơ đồ khối, topology, thiết kế phần cứng và định dạng gói dữ liệu |
-| 1-hop Demo | Tuần 6 | N1 và N2 gửi dữ liệu trực tiếp về Gateway |
-| 2-hop Demo | Tuần 8 | Chứng minh được N3→N1→GW và N4→N2→GW |
-| System Integration | Tuần 10 | Tích hợp mạng, Gateway và Dashboard |
-| Evaluation Complete | Tuần 12 | Hoàn thành các phép đo và phân tích hiệu năng |
-| Final Demo | Tuần 13 | Hoàn thiện demo, báo cáo và tài liệu |
-
----
-
-## 6. Kế hoạch kiểm thử và đánh giá hiệu năng
-
-Mục tiêu của phần đánh giá là chứng minh mạng không chỉ truyền được dữ liệu mà còn hoạt động ổn định trong các điều kiện khác nhau.
-
-### 6.1. Các chỉ số đánh giá
-
-| Chỉ số | Ý nghĩa | Cách đánh giá |
-|---|---|---|
-| PDR (Packet Delivery Ratio) | Tỷ lệ gói tin gửi đi được Gateway nhận hợp lệ | Số gói hợp lệ nhận được / số gói đã gửi × 100% |
-| PLR (Packet Loss Ratio) | Tỷ lệ gói tin bị mất | 100% − PDR |
-| RTT (Round-Trip Time) | Thời gian từ lúc gửi yêu cầu đến khi nhận ACK/phản hồi | Đo thời điểm gửi và nhận phản hồi bằng cùng đồng hồ tại nút nguồn |
-| RSSI | Mức công suất tín hiệu nhận được | Ghi nhận chỉ số RSSI của liên kết nếu SDK/phần cứng cung cấp |
-| LQI | Chỉ số chất lượng liên kết | Ghi nhận LQI; không suy ra trực tiếp RSSI từ LQI hoặc ngược lại |
-| Energy/Current | Mức tiêu thụ năng lượng | Đo dòng ở các trạng thái hoạt động và ước lượng thời lượng pin |
-| Recovery Time | Thời gian phát hiện và phục hồi sau sự cố | Ngắt Router/liên kết, ghi thời gian phát hiện và thời gian mạng hoạt động lại |
-
-Với PDR, cần xác định rõ số gói duy nhất hợp lệ nhận được, tránh tính gói trùng nhiều lần. Có thể dùng `Node ID + Sequence Number` để đối chiếu.
-
-Đối với RTT, nên dùng cùng đồng hồ ở nút nguồn để ghi thời điểm gửi và nhận ACK. Không lấy timestamp từ hai thiết bị chưa đồng bộ làm phép đo RTT trực tiếp.
-
-### 6.2. Ma trận kiểm thử đề xuất
-
-| Nhóm thử nghiệm | Cấu hình | Mục tiêu |
-|---|---|---|
-| 1-hop | N1→GW; N2→GW | Đo hiệu năng truyền trực tiếp |
-| 2-hop | N3→N1→GW; N4→N2→GW | Kiểm chứng và đánh giá truyền qua Router |
-| Tải mạng | Lần lượt 1, 2, 3 và 4 nút gửi dữ liệu | Đánh giá ảnh hưởng của số lượng nút |
-| Khoảng cách | Thay đổi khoảng cách giữa các nút | Xác định ảnh hưởng của khoảng cách |
-| Vật cản | Thử trong các điều kiện có/không có tường hoặc vật cản | Đánh giá môi trường trong nhà |
-| Mất nút | Tắt một End Device hoặc Router | Đánh giá phát hiện lỗi và ảnh hưởng đến mạng |
-| Phục hồi | Bật lại nút hoặc khôi phục liên kết | Đánh giá rejoin, route repair và thời gian phục hồi |
-| Năng lượng | Đo Coordinator, Router và End Device ở các trạng thái | So sánh mức tiêu thụ theo vai trò |
-
-Có thể bắt đầu với **100 gói tin cho mỗi nút/cấu hình thử nghiệm**, sau đó tăng số lượng nếu cần độ tin cậy thống kê tốt hơn.
-
-### 6.3. Kiểm thử khả năng Mesh và phục hồi
-
-Cần lưu ý rằng End Device không nhất thiết tự động chuyển sang Parent Router khác ngay khi Parent hiện tại bị mất. Hành vi rejoin và lựa chọn Parent phụ thuộc cấu hình, stack và trạng thái mạng; nhóm phải kiểm thử thực tế.
-
-Ngoài ra, hai nhánh riêng biệt N3→N1→GW và N4→N2→GW chưa đủ để chứng minh mạng có đường đi dự phòng. Để đánh giá Mesh đúng nghĩa, nhóm nên:
-
-1. Xác định các liên kết Router có thể hình thành trong phạm vi thử nghiệm.
-2. Kiểm tra bảng neighbor/route hoặc thông tin mạng tương ứng.
-3. Tạo tình huống mất một liên kết hoặc tắt một Router.
-4. Quan sát xem mạng có tìm được tuyến thay thế hay không.
-5. Ghi nhận thời gian gián đoạn, tỷ lệ gói mất và thời gian phục hồi.
-
-Nếu phần cứng hoặc thời gian không đủ để triển khai đường dự phòng, cần mô tả trung thực hệ thống là mạng Zigbee đa chặng dạng cây trong phạm vi thử nghiệm, thay vì khẳng định đã chứng minh Mesh có khả năng tự phục hồi.
-
-### 6.4. Những yếu tố cần kiểm soát khi đo
-
-- Cố định chu kỳ lấy mẫu và chu kỳ gửi trong từng phép thử.
-- Ghi lại số gói đã gửi, số gói nhận được và số gói trùng.
-- Ghi rõ khoảng cách, vị trí đặt nút, vật cản và kênh Zigbee.
-- Thực hiện các phép thử trong điều kiện có thể lặp lại.
-- Đo riêng mức tiêu thụ năng lượng của Router và End Device.
-- Phân biệt RSSI/LQI của từng liên kết với chất lượng truyền end-to-end.
-- Lưu log thô để có thể phân tích và vẽ đồ thị sau thử nghiệm.
-
----
-
-## 7. Sản phẩm cuối cùng cần đạt được
-
-Kết thúc dự án, nhóm cần hoàn thành các sản phẩm và kết quả sau:
-
-1. **Bộ phần cứng hoàn chỉnh**
-   - 5 bo mạch ESP32-C6-WROOM-1-N8.
-   - 4 cảm biến nhiệt độ SHT40 được tích hợp tại các nút cảm biến.
-   - Phương án cấp nguồn cho các nút, kèm kết quả đo dòng tiêu thụ và ước lượng thời lượng pin nếu sử dụng pin 18650.
-
-2. **Mạng Zigbee hoạt động**
-   - 1 Coordinator/Gateway.
-   - 2 Router.
-   - 2 End Device.
-   - Các nút có thể tham gia mạng và trao đổi dữ liệu theo đúng vai trò.
-
-3. **Chứng minh truyền dữ liệu đa chặng**
-   - Truyền 1-hop: N1→GW và N2→GW.
-   - Truyền 2-hop: N3→N1→GW và N4→N2→GW.
-   - Có log hoặc bằng chứng kỹ thuật xác nhận cơ chế chuyển tiếp ở tầng mạng.
-   - Nếu tuyên bố có Mesh dự phòng, phải có kết quả kiểm thử tuyến thay thế và phục hồi khi mất liên kết/nút.
-
-4. **Gateway tiếp nhận và xử lý dữ liệu**
-   - Nhận dữ liệu từ các nút.
-   - Phân biệt dữ liệu theo Node ID.
-   - Phát hiện gói trùng bằng Node ID và Sequence Number.
-   - Theo dõi thời điểm nhận gần nhất và trạng thái Online/Offline.
-   - Chuyển dữ liệu tới máy tính qua Wi-Fi hoặc Serial.
-
-5. **Dashboard giám sát**
-   - Hiển thị nhiệt độ của từng nút.
-   - Hiển thị trạng thái Online/Offline.
-   - Có khả năng quan sát dữ liệu cập nhật theo thời gian thực hoặc gần thời gian thực.
-   - Có thể lưu hoặc xuất dữ liệu phục vụ phân tích.
-
-6. **Báo cáo đánh giá hiệu năng**
-   - Kết quả PDR và PLR.
-   - Kết quả RTT/độ trễ.
-   - RSSI và LQI của các liên kết nếu thu thập được.
-   - So sánh 1-hop và 2-hop.
-   - Đánh giá ảnh hưởng của khoảng cách, vật cản và số lượng nút.
-   - Kết quả kiểm thử mất nút, rejoin và phục hồi mạng.
-   - Đánh giá dòng tiêu thụ và năng lượng theo vai trò Coordinator, Router và End Device.
-
-7. **Mã nguồn và tài liệu triển khai**
-   - Firmware cho Coordinator, Router và End Device.
-   - Mã nguồn Gateway và Dashboard.
-   - Hướng dẫn cài đặt môi trường, build và flash firmware.
-   - Sơ đồ kết nối phần cứng và cấu hình mạng.
-   - Log và dữ liệu thử nghiệm.
-   - Video demo mô tả hoạt động của hệ thống.
-
-**Tiêu chí hoàn thành cốt lõi:** hệ thống phải thu thập được nhiệt độ từ bốn nút cảm biến, truyền dữ liệu về Gateway qua cả đường 1-hop và 2-hop, hiển thị được dữ liệu trên máy tính và có kết quả đo kiểm định lượng về độ tin cậy, chất lượng liên kết, độ trễ và năng lượng.
+Bước tiếp theo: chốt BOM/PCB, chạy chuỗi SHT40→Zigbee→Serial→Dashboard trên bo; xác minh hai nhánh 2-hop trước demo tuần 8; kiểm thử mất Router và đo năng lượng. Sleepy ED, điều khiển commissioning chọn parent và transport binary là hạng mục tiếp theo, chưa được trình bày như tính năng đã hoàn thành.
