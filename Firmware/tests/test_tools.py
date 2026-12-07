@@ -1,4 +1,5 @@
 """Exercise per-node build isolation and chunked Serial reads without hardware."""
+import ast
 import contextlib
 import importlib.util
 import io
@@ -16,13 +17,48 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ToolTests(unittest.TestCase):
+    def test_windows_idf_launcher(self):
+        spec = importlib.util.spec_from_file_location("build_tool", ROOT / "tools/build.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for executable in ("C:/tools/idf.py.exe", "C:/tools/idf.py"):
+            with patch.dict(module.os.environ, {}, clear=True), \
+                 patch.object(module.shutil, "which", return_value=executable), \
+                 patch.object(module.subprocess, "call", return_value=0) as call, \
+                 patch.object(Path, "mkdir"), \
+                 patch.object(sys, "argv", ["build.py", "gw"]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(module.main(), 0)
+                command = call.call_args.args[0]
+                prefix = [executable] if executable.endswith(".exe") else [sys.executable, executable]
+                self.assertEqual(command[:len(prefix)], prefix)
+                self.assertEqual(command[len(prefix)], "-B")
+
+    def test_active_idf_script_precedes_path_launcher(self):
+        spec = importlib.util.spec_from_file_location("build_tool", ROOT / "tools/build.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "tools" / "idf.py"
+            script.parent.mkdir()
+            script.write_text("# test script", encoding="utf-8")
+            with patch.dict(module.os.environ, {"IDF_PATH": tmp}, clear=True), \
+                 patch.object(module.shutil, "which", return_value="C:/other/idf.py.exe"), \
+                 patch.object(module.subprocess, "call", return_value=0) as call, \
+                 patch.object(Path, "mkdir"), \
+                 patch.object(sys, "argv", ["build.py", "n3"]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(module.main(), 0)
+                self.assertEqual(call.call_args.args[0][:2], [sys.executable, str(script)])
+
     def test_node_profiles_and_default_action(self):
         for node in ("gw", "n1", "n2", "n3", "n4"):
             run = subprocess.run([sys.executable, str(ROOT / "tools/build.py"), node, "--dry-run"],
                                  capture_output=True, text=True, check=True)
-            self.assertIn(str(ROOT / "build" / node / "sdkconfig"), run.stdout)
-            self.assertIn(f"config/{node}.defaults", run.stdout)
-            self.assertIn("'build'", run.stdout)
+            command = ast.literal_eval(run.stdout.splitlines()[-1])
+            self.assertIn("-DSDKCONFIG=" + str(ROOT / "build" / node / "sdkconfig"), command)
+            self.assertIn(f"-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;config/{node}.defaults", command)
+            self.assertEqual(command[-1], "build")
 
     def test_capture_split_and_invalid_records(self):
         spec = importlib.util.spec_from_file_location("capture", ROOT / "tools/serial_capture.py")

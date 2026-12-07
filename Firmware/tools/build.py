@@ -20,15 +20,19 @@ def main():
     if any(action not in allowed for action in args.actions):
         parser.error("Unsupported action; choose: " + ", ".join(sorted(allowed)))
     root = Path(__file__).resolve().parents[1]
-    idf = shutil.which("idf.py")
-    if not idf and os.environ.get("IDF_PATH"):
+    idf = None
+    if os.environ.get("IDF_PATH"):
         candidate = Path(os.environ["IDF_PATH"]) / "tools" / "idf.py"
         if candidate.is_file():
             idf = str(candidate)
+    if not idf:
+        idf = shutil.which("idf.py")
     if not idf and not args.dry_run:
         parser.error("ESP-IDF not active. Run its export script / open ESP-IDF terminal first.")
     build = root / "build" / args.node
-    command = [sys.executable, idf or "idf.py", "-B", str(build),
+    # Windows installers expose idf.py.exe on PATH; it is not Python source.
+    launcher = [idf] if idf and Path(idf).suffix.lower() == ".exe" else [sys.executable, idf or "idf.py"]
+    command = launcher + ["-B", str(build),
                "-DIDF_TARGET=esp32c6", "-DSDKCONFIG=" + str(build / "sdkconfig"),
                "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;config/" + args.node + ".defaults"]
     if args.port:

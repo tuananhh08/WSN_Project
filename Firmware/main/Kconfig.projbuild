@@ -49,8 +49,19 @@ menu "WSN Zigbee Configuration"
         int "SHT40 SDA GPIO (check your board pinout)"
         range 0 23
         default 6
+        help
+            Verify the module pinout. Avoid strapping GPIO4/5/8/9/15 and native
+            USB GPIO12/13. Fit external pull-ups on SDA and SCL to 3.3 V.
     config WSN_I2C_SCL_PIN
         int "SHT40 SCL GPIO (check your board pinout)"
         range 0 23
         default 7
+    config WSN_SHT40_I2C_ADDRESS
+        hex "SHT40 7-bit I2C address (match the ordered part)"
+        range 0x44 0x46
+        default 0x44
+        help
+            SHT40-AD1B: 0x44; SHT40-BD1B: 0x45; SHT40-CD1B: 0x46.
+            This selects the address used by the driver, not the sensor's
+            factory address. Check the exact BOM and datasheet.
 endmenu

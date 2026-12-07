@@ -1,4 +1,4 @@
 dependencies:
   espressif/esp-zigbee-lib: "1.6.8"
   espressif/esp-zboss-lib: "1.6.4"
-  idf: ">=5.5.1,<5.6.0"
+  idf: ">=5.4.5,<5.6.0"

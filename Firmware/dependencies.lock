@@ -22,11 +22,11 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.1
+    version: 5.4.5
 direct_dependencies:
 - espressif/esp-zboss-lib
 - espressif/esp-zigbee-lib
 - idf
-manifest_hash: 64e514c0e3c2701d0611dfb9110215148a29ea8215fe87963c642943103b34e7
+manifest_hash: bdd28f205759502399184543f3223fd96733c8130cd9be662622226a1bf9ef83
 target: esp32c6
 version: 2.0.0

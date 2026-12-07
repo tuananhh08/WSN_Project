@@ -1,6 +1,7 @@
 #include "gateway_serial.h"
 #include <inttypes.h>
 #include <stdio.h>
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -14,6 +15,14 @@ typedef struct {
     wsn_node_t counters;
 } serial_item_t;
 static QueueHandle_t queue;
+static TaskHandle_t serial_task_handle;
+
+void gateway_serial_log_stack_usage(void)
+{
+    if (serial_task_handle)
+        ESP_LOGI("WSN_STACK", "task=serial min_free_bytes=%u",
+                 (unsigned)uxTaskGetStackHighWaterMark(serial_task_handle));
+}
 
 static void serial_task(void *arg)
 {
@@ -51,7 +60,7 @@ esp_err_t gateway_serial_init(void)
 {
     queue = xQueueCreate(16, sizeof(serial_item_t));
     if (!queue) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(serial_task, "serial", 4096, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(serial_task, "serial", 4096, NULL, 3, &serial_task_handle) != pdPASS) {
         vQueueDelete(queue); queue = NULL;
         return ESP_ERR_NO_MEM;
     }

@@ -69,7 +69,7 @@ Mục tiêu nghiệm thu:
 
 ### 2.1. Danh sách chuẩn bị
 
-- 5 bo phát triển hoặc PCB ESP32-C6 dùng module **ESP32-C6-WROOM-1-N8**, flash 8 MB.
+- 5 bo phát triển hoặc PCB ESP32-C6 dùng module **ESP32-C6-WROOM-1**, mặc định flash 4 MB (chốt mã BOM thực tế).
 - 4 SHT40/breakout, dây ngắn và điện trở pull-up nếu breakout chưa có.
 - Cáp USB truyền được dữ liệu; hub có nguồn phù hợp nếu kết nối nhiều bo.
 - Nguồn ổn định cho GW và Router, máy tính Windows có cổng USB.
@@ -97,7 +97,7 @@ Tên module chưa xác định được pinout, USB bridge, nút BOOT/RESET và 
 7. Giữ GPIO12/13 cho USB native khi sử dụng USB Serial/JTAG. Kiểm tra xung đột chân strap/JTAG/ngoại vi.
 8. Cấp nguồn và kiểm tra không có đấu ngược/chập trước khi nạp.
 
-Firmware dùng I²C 100 kHz, địa chỉ SHT40 **0x44**, kiểm tra CRC. Không phải cấu hình địa chỉ I²C bằng địa chỉ Zigbee.
+Firmware dùng I²C 100 kHz, địa chỉ SHT40 mặc định **0x44**, đổi bằng `CONFIG_WSN_SHT40_I2C_ADDRESS` theo biến thể (AD1B 0x44, BD1B 0x45, CD1B 0x46), kiểm tra CRC. Không phải cấu hình địa chỉ I²C bằng địa chỉ Zigbee.
 
 ### 2.3. Xác định USB native hay USB–UART
 
@@ -119,7 +119,7 @@ ESP-IDF                  5.4.5
 Target                   esp32c6
 espressif/esp-zigbee-lib  1.6.8
 espressif/esp-zboss-lib   1.6.4
-Flash                    8 MB
+Flash                    4 MB
 ```
 
 Hai thư viện Zigbee đã khóa trong `Firmware/main/idf_component.yml`; giữ cả `Firmware/dependencies.lock`. Không tự nâng SDK Zigbee sang 2.x hoặc IDF sang 6.x trong lần thiết lập này.
@@ -183,55 +183,20 @@ Mỗi terminal mới dùng để build phải kích hoạt IDF. Terminal PowerSh
 
 **Điều kiện hoàn thành môi trường:** IDF đúng 5.4.5, terminal đang ở `Firmware`, helper dry-run chọn đúng profile. Trước khi chạy `menuconfig` hoặc build thật, thực hiện mục 3.5 để xử lý ràng buộc phiên bản của project.
 
-### 3.5. Chuẩn bị manifest và dependency cho ESP-IDF 5.4.5
+### 3.5. Manifest và dependency cho ESP-IDF 5.4.5
 
-**ESP-IDF 5.4.5 có thể dùng để thực hiện dự án này.** Hai thư viện [Zigbee 1.6.8](https://components.espressif.com/components/espressif/esp-zigbee-lib/versions/1.6.8/dependencies?language=en) và [ZBOSS 1.6.4](https://components.espressif.com/components/espressif/esp-zboss-lib/versions/1.6.4/dependencies?language=en) công bố yêu cầu IDF `>=5.0`. Khi đã build và kiểm thử đạt, tiếp tục dùng 5.4.5 bình thường; không phải nâng IDF chỉ vì hướng dẫn cũ dùng 5.5.1.
+Ngày 07/12/2026, manifest đã nhận `>=5.4.5,<5.6.0`; giữ Zigbee **1.6.8** và ZBOSS **1.6.4**. Component Manager đã sinh lại lock trên 5.4.5. Không cần sửa tay manifest/lock trong checkout hiện tại. Kết quả mới: [review và tiến độ](REVIEW_2026-12-07.md).
 
-Cần xử lý ràng buộc do project đang đặt trước khi build. Hiện `main/idf_component.yml` có:
+Nếu dùng checkout cũ yêu cầu IDF 5.5.1, cập nhật mã nguồn trước. Không sửa hash/version trong lock bằng tay. Khi đổi SDK hoặc sửa cấu hình, dùng đúng ESP-IDF Terminal và build lại từng profile; giữ backup build cũ khi cần đối chiếu. Build thành công không thay thế test RF/I²C.
 
-```yaml
-idf: ">=5.5.1,<5.6.0"
+Helper đã xử lý launcher `idf.py.exe` của Windows và ưu tiên script từ `IDF_PATH`. Nếu CMake cache cũ ghi đường dẫn `objdump` rỗng (`WinError 87` ở ldgen), mở terminal IDF rồi cấu hình lại bằng công cụ đúng:
+
+```powershell
+$wsnObjdump = (Get-Command riscv32-esp-elf-objdump.exe).Source.Replace('\', '/')
+python "$env:IDF_PATH/tools/idf.py" -B build/gw -D "CMAKE_OBJDUMP=$wsnObjdump" reconfigure build
 ```
 
-Ràng buộc này loại ESP-IDF 5.4.5, nên `menuconfig`/build có thể dừng ngay ở bước giải dependency. `dependencies.lock` hiện cũng ghi môi trường đã resolve là 5.5.1. Đổi version trong VS Code không tự thay hai điều này.
-
-Để dùng bộ 5.4.5 bạn đã cài, làm lần lượt tại `Firmware`:
-
-1. Sao lưu manifest và lock trước khi thay đổi:
-
-   ```powershell
-   Copy-Item main/idf_component.yml main/idf_component.yml.before-idf545
-   Copy-Item dependencies.lock dependencies.lock.before-idf545
-   ```
-
-   Nếu đã có backup, giữ nó và chọn tên khác thay vì ghi đè.
-
-2. Mở `main/idf_component.yml`, chỉ mở rộng điều kiện IDF để nhận 5.4.5; giữ nguyên hai phiên bản Zigbee:
-
-   ```yaml
-   dependencies:
-     espressif/esp-zigbee-lib: "1.6.8"
-     espressif/esp-zboss-lib: "1.6.4"
-     idf: ">=5.4.5,<5.6.0"
-   ```
-
-   Đây là bước cho phép Component Manager resolve/build bằng 5.4.5; điều kiện version được đáp ứng chưa thay thế kiểm chứng build và hoạt động trên bo của bản firmware cụ thể. [Release notes Espressif](https://github.com/espressif/esp-zigbee-sdk/blob/release/v1.0/RELEASE_NOTES.md) ghi Zigbee SDK 1.6.8 dựa trên IDF 5.5.1; vẫn cần kiểm tra trên 5.4.5.
-
-3. Nếu trước đây đã build bằng IDF khác, đổi tên từng thư mục `build/gw`, `build/n1`… thành backup theo mục 4.4 trước khi tạo lại. Việc này chỉ đổi dữ liệu build trên PC, không erase bo.
-4. Mở ESP-IDF Terminal 5.4.5, chạy `python tools/build.py gw build`. Component Manager cần resolve lại theo manifest và IDF hiện dùng. **Không sửa tay** version/hash trong `dependencies.lock`. Nếu công cụ vẫn báo lock cũ không hợp lệ sau khi manifest đã đúng, giữ backup rồi đổi tên lock hiện tại để resolve mới:
-
-   ```powershell
-   Rename-Item -LiteralPath dependencies.lock -NewName dependencies.lock.idf551.saved
-   python tools/build.py gw build
-   ```
-
-   Chỉ đổi tên khi file tồn tại và tên backup chưa dùng. Đọc lỗi thực tế trước khi thao tác; lỗi Internet không được xử lý bằng cách thay version thư viện.
-
-5. Khi GW build đạt, cấu hình/build thêm N1–N4 theo mục 4–5. Kiểm tra lock mới ghi IDF 5.4.5, Zigbee 1.6.8, ZBOSS 1.6.4, target esp32c6.
-6. Nếu gặp lỗi compile/link hoặc dependency không hỗ trợ, lưu nguyên log đầu tiên và đánh dấu **BLOCKED tương thích 5.4.5**. Không tự hạ/nâng thư viện Zigbee hoặc bỏ kiểm tra cấu hình để ép build. Khi đã sửa nguyên nhân, chạy lại đủ 5 profile và các test liên quan.
-7. Chỉ sau khi cả 5 profile build thành công mới chuyển sang nạp bo và kiểm thử RF. Kết quả build trước đây trên 5.5.1 không thay cho kết quả 5.4.5 trên Windows.
-
-**Phạm vi cập nhật tài liệu:** hướng dẫn này đã đổi môi trường đích sang Windows + ESP-IDF 5.4.5; các thay đổi manifest/lock ở trên là thao tác cần thực hiện khi chuyển project. Tài liệu không tự sửa các file đó và chưa xác nhận build/nạp với 5.4.5.
+Lệnh trên sửa cache build GW đã tồn tại, không sửa SDK hay xóa dữ liệu trên bo. Build profile mới bằng helper bình thường.
 
 ## 4. Cấu hình từng bo
 
@@ -265,7 +230,7 @@ Trong menu **WSN Zigbee Configuration**, kiểm tra:
 - Join window on coordinator boot: **180 giây**.
 - Offline timeout: **35000 ms**.
 
-Trong **Component config → Zigbee**, dùng **Coordinator or Router / ZCZR**. Flash phải là **8 MB**, partition dùng `partitions.csv` của project.
+Trong **Component config → Zigbee**, dùng **Coordinator or Router / ZCZR**. Flash mặc định là **4 MB**; kiểm tra sdkconfig từng profile, kể cả build cũ, partition dùng `partitions.csv` của project.
 
 Nếu bo chỉ có USB–UART, đổi **Component config → ESP System Settings → Channel for console output → UART0**, baud **115200**. Tên lựa chọn cụ thể có thể khác nhẹ.
 
@@ -516,40 +481,28 @@ Lưu thêm bản sao `build/<profile>/sdkconfig` cho các bo tham gia. Nếu ch�
 
 ## 7. Tích hợp phần mềm máy tính và Dashboard
 
-### 7.1. Điểm chưa tương thích cần xử lý
+### 7.1. Contract đã đồng bộ theo phê duyệt ngày 07/12/2026
 
-**Hiện không thể chỉ chạy `Software-Test/gateway.py --port ...` rồi kỳ vọng Dashboard nhận đúng firmware này.** Đối chiếu mã hiện có:
+Software-Test mặc định nhận **Serial firmware v1**. [Bản đối chiếu trước sửa và quyết định A](MESSAGE_FORMAT_PROPOSAL.md) lưu chi tiết khác biệt ban đầu. Không đổi JSON 10 trường qua sóng.
 
-- Firmware gửi `node_id` dạng số `1..4`, `seq_num`, `temperature`, `timestamp`, `hop_count`.
-- `Software-Test/gateway.py` đang đòi `node_id` dạng chuỗi `N1..N4`, `seq`, `temp_c`, `node_uptime_ms`, `route_hops`.
-- Firmware có record `type=status` và `temperature=null` khi lỗi; validator/SQLite hiện tại của phần Software chưa lưu được đầy đủ hai trường hợp này (`temp_c` đang `NOT NULL`).
-- `NODE_ROLES` trong `Software-Test/dashboard.py` đang ghi vai trò khác firmware; phải sửa thành **N1/N2 Router, N3/N4 End Device**.
-- Dashboard đang suy PDR từ dải sequence đã nhận và dùng ngưỡng Online `2.5 × period` (mặc định 25 giây), khác timeout GW 35 giây.
-- Giao diện hiện cập nhật bằng nút làm mới; cần kiểm tra/bổ sung cập nhật định kỳ nếu nghiệm thu gần thời gian thực.
+- Data: `type=data`, `v=1`, `node_id` số, `seq_num`, `temperature`, `timestamp`, `status` và metadata GW.
+- Status: đúng 4 trường `type`, `node_id`, `online`, `received_ms`, chưa có `v`.
+- `sensor_error` có `temperature=null` vẫn được lưu và hiển thị lỗi cảm biến; không tự coi là Offline.
+- Python chuyển ID số sang N1..N4 và tên trường sang cột DB; lưu nguyên metadata. Data/status được kiểm tra riêng, version không hỗ trợ bị từ chối.
+- `hop_count`, RSSI/LQI và RTT chưa có số đo thì giữ null. Không lấy depth làm hop, source_addr làm relay hoặc trừ uptime hai thiết bị để tính RTT.
 
-Trong khi chờ đồng bộ, dùng mục 6 để xem/lưu dữ liệu thật và tiếp tục kiểm thử mạng. Đánh dấu test Dashboard **BLOCKED**; không dùng dữ liệu demo để vượt mốc này.
+### 7.2. Migration và kiểm thử trước khi nối bo
 
-### 7.2. Các bước đồng bộ trước khi test toàn hệ thống
+Receiver tự backup DB legacy thành `wsn.db.before-v1-<UTC>.bak` rồi migration có transaction, giữ dữ liệu cũ; không cần xóa DB. Dashboard đọc được cả DB legacy chưa migration. Chọn `--schema legacy` chỉ khi nguồn thực sự dùng schema cũ; dùng Run ID mới khi đổi schema/demo/nguồn thật, không nhận lẫn tự động.
 
-Đây là **các thay đổi phần Software cần thực hiện**, chưa được triển khai bởi tài liệu này:
+```powershell
+Set-Location ../Software-Test
+.\.venv\Scripts\python.exe -m unittest discover -s . -v
+```
 
-1. Thống nhất schema firmware v1 làm đầu vào. Tại lớp nhận, nếu giữ tên cột hiện tại thì ánh xạ:
+Để test cả encoder C thực tế, cài GCC host và đặt `CJSON_DIR` trỏ tới thư mục chứa cJSON.c/cJSON.h trước khi chạy. Thiếu GCC/cJSON thì test này báo skip, không được ghi nhận là đã kiểm chứng contract từ C.
 
-   ```text
-   node_id: 1       -> node_id: "N1" (tương tự 2–4)
-   seq_num          -> seq
-   temperature      -> temp_c
-   timestamp        -> node_uptime_ms
-   hop_count        -> route_hops (giữ null khi chưa đo)
-   boot_id          -> boot_id (giữ giá trị để dedup)
-   ```
-
-2. Xử lý riêng `type=data` và `type=status`; lưu cả `online` và `status`. Cho phép nhiệt độ null khi `sensor_error`; thực hiện migration hoặc dùng DB mới có schema phù hợp, giữ bản sao dữ liệu cũ.
-3. Lưu raw log và thời điểm PC nhận. Dedup theo `(run_id, node_id, boot_id, seq)`; gói đến trễ không được ghi đè mẫu mới hơn của cùng boot trên ô nhiệt độ hiện tại.
-4. Hiển thị lỗi cảm biến riêng với mất kết nối. Theo dõi status GW và có timeout PC cho trường hợp GW/Serial mất hoàn toàn.
-5. Sửa nhãn role, thống nhất offline timeout, bổ sung cập nhật giao diện định kỳ theo yêu cầu demo.
-6. Thay PDR suy từ `max(seq)-min(seq)+1` bằng phép đối chiếu log TX trong mục 9, hoặc gắn rõ nhãn chỉ số ước lượng. RTT lấy từ log ACK nguồn; RSSI/LQI lấy từ liên kết thực tế. Không tạo số hop/RTT giả để lấp ô trống.
-7. Test parser với: data hợp lệ, status Offline, sensor_error/null, trùng, boot mới, gói đảo thứ tự và dòng log không phải JSON. Chỉ sau đó mới chạy với cổng thật.
+Dashboard dùng status GW và timeout nhận trên PC (mặc định 35 s). Khi đổi report period, đổi cả offline timeout firmware và timeout Dashboard. Bấm Làm mới để cập nhật, trang không tự polling. Chỉ số khoảng sequence là ước lượng, không thay thế PDR từ TX log. Demo mới dùng đúng N1/N2 Router và N3/N4 ED; route/failover là annotation mô phỏng phía PC.
 
 ### 7.3. Cài và chạy phần Software
 
@@ -968,7 +921,7 @@ GW/Router dùng ZCZR, ED dùng ZED, tất cả target `esp32c6`. Xem lựa chọ
 
 ### Báo project yêu cầu IDF >=5.5.1 trong khi đang dùng 5.4.5
 
-Đây là ràng buộc trong manifest hiện có, không phải VS Code chưa nhận ESP-IDF. Thực hiện mục 3.5, để Component Manager sinh lock theo môi trường mới rồi build kiểm chứng. Chỉ sửa số version trong phần mô tả hoặc sửa tay lock không giải quyết được tính tương thích.
+Đây là ràng buộc của checkout cũ; checkout hiện tại đã nhận 5.4.5. Thực hiện mục 3.5, để Component Manager sinh lock theo môi trường mới rồi build kiểm chứng. Chỉ sửa số version trong phần mô tả hoặc sửa tay lock không giải quyết được tính tương thích.
 
 ### Không tải được component
 
@@ -988,7 +941,7 @@ Kiểm tra `Network ready` của GW, cửa sổ join, channel và Extended PAN I
 
 ### `sensor_error` liên tục
 
-Kiểm tra 3V3/GND, SDA/SCL thực tế so với cấu hình, pull-up, dây ngắn, địa chỉ 0x44 và lỗi CRC/I²C. Node vẫn có thể Online trong khi cảm biến lỗi.
+Kiểm tra 3V3/GND, SDA/SCL thực tế so với cấu hình, pull-up, dây ngắn, địa chỉ đã cấu hình khớp mã SHT40 và lỗi CRC/I²C. Node vẫn có thể Online trong khi cảm biến lỗi.
 
 ### Có TX nhưng không có data, hoặc có data nhưng ACK timeout
 
@@ -1064,7 +1017,7 @@ WSN_Project-main/
 - [README dự án](../README.md): mục tiêu, mốc 13 tuần và tiêu chí sản phẩm cuối.
 - [Firmware_Summary](Firmware_Summary.md): kiến trúc firmware, protocol, log và phạm vi đã kiểm chứng.
 - [Helper build từng bo](tools/build.py), [capture Serial](tools/serial_capture.py), [Kconfig](main/Kconfig.projbuild): lệnh và cấu hình thực tế.
-- [README Software-Test](../Software-Test/README.md), [receiver](../Software-Test/gateway.py), [Dashboard](../Software-Test/dashboard.py): đối chiếu phần cần đồng bộ ở mục 7.
+- [README Software-Test](../Software-Test/README.md), [receiver](../Software-Test/gateway.py), [Dashboard](../Software-Test/dashboard.py): contract đã đồng bộ và cách vận hành ở mục 7.
 - [ESP-IDF 5.4.5, bản phát hành chính thức](https://github.com/espressif/esp-idf/releases/tag/v5.4.5).
 - [ESP-IDF extension cho VS Code](https://docs.espressif.com/projects/vscode-esp-idf-extension/en/latest/installation.html).
 - [ESP-IDF Terminal](https://docs.espressif.com/projects/vscode-esp-idf-extension/en/latest/additionalfeatures/esp-terminal.html).

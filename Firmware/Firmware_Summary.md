@@ -2,7 +2,9 @@
 
 ## 1. Mục tiêu và phạm vi
 
-Firmware triển khai mạng: **1 Coordinator/Gateway, 2 Router và 2 End Device**, dùng **ESP32-C6-WROOM-1-N8** và **SHT40 qua I²C**. 
+Firmware triển khai mạng: **1 Coordinator/Gateway, 2 Router và 2 End Device**, dùng **ESP32-C6-WROOM-1** và **SHT40 qua I²C**. Mặc định flash **4 MB** từ 07/12/2026; chốt mã module thực tế trong BOM.
+
+**Tiến độ mới:** [review 07/12/2026](REVIEW_2026-12-07.md), [đồng bộ Serial v1 đã duyệt](MESSAGE_FORMAT_PROPOSAL.md), [checklist PCB](../Hardware/README.md). Python đã nhận data/status/null theo firmware; hop/RSSI/LQI qua Serial vẫn chưa có số đo. Log `WSN_STACK` mỗi 30 s ghi mức stack trống nhỏ nhất của serial/gateway/transport theo role, kể cả khi mất mạng.
 
 Mỗi node cảm biến lấy mẫu độc lập với chu kỳ gửi; dữ liệu ứng dụng giữ định dạng **JSON** từ node tới Gateway. Gateway kiểm tra dữ liệu, loại trùng, theo dõi Online/Offline và xuất JSON từng dòng qua USB Serial để phần Software sử dụng.
 
@@ -33,7 +35,7 @@ Những giới hạn khi sử dụng:
 | SDK Zigbee | `espressif/esp-zigbee-lib` **1.6.8** | API Zigbee `esp_zb_*`, ZCL, BDB, NWK |
 | Stack Zigbee | `espressif/esp-zboss-lib` **1.6.4** | ZBOSS và thư viện theo vai trò |
 | Radio | IEEE 802.15.4 native của ESP32-C6 | Không cần radio/module Zigbee ngoài |
-| I²C | Driver master mới `driver/i2c_master.h` | 100 kHz, địa chỉ 7-bit `0x44` |
+| I²C | Driver master mới `driver/i2c_master.h` | 100 kHz, địa chỉ 7-bit cấu hình được, mặc định `0x44` |
 | JSON | cJSON của ESP-IDF | Kiểm tra schema phía nhận |
 | Build | CMake + Ninja + IDF Component Manager | Tự tải component theo manifest |
 | Lưu bền | NVS + partition Zigbee riêng | Boot counter, thông tin mạng và khóa |
@@ -41,7 +43,7 @@ Những giới hạn khi sử dụng:
 
 Môi trường triển khai hiện tại là **Windows + Visual Studio Code + ESP-IDF 5.4.5**. ESP32-C6 trên phiên bản này có nền tảng cần thiết cho I²C, IEEE 802.15.4/Zigbee, FreeRTOS, NVS và USB Serial của dự án. Hai dependency [esp-zigbee-lib 1.6.8](https://components.espressif.com/components/espressif/esp-zigbee-lib/versions/1.6.8/dependencies?language=en) và [esp-zboss-lib 1.6.4](https://components.espressif.com/components/espressif/esp-zboss-lib/versions/1.6.4/dependencies?language=en) đều công bố yêu cầu IDF `>=5.0`; 5.4.5 nằm trong phạm vi này.
 
-**Chuẩn bị project trước khi build:** manifest hiện còn ràng buộc `>=5.5.1,<5.6.0`, lock hiện ghi IDF 5.5.1. Để dùng 5.4.5, thực hiện mục 3.5 trong [hướng dẫn Windows và test plan](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md): đổi điều kiện manifest thành `>=5.4.5,<5.6.0`, giữ hai phiên bản thư viện trên, để Component Manager resolve lại và sinh lock phù hợp. Tài liệu này không tự thay manifest/lock.
+**Project hiện tại:** manifest nhận `>=5.4.5,<5.6.0`; Component Manager đã sinh lại lock trên IDF 5.4.5. Giữ hai phiên bản thư viện trên; không sửa tay hash/version trong lock.
 
 Không tự đổi sang Zigbee SDK 2.x vì nhánh đó thay đổi API. Changelog SDK 1.6.8 ghi nền tảng IDF 5.5.1; đây là thông tin phát hành, không phải điều kiện tối thiểu của hai component. [Nguồn Espressif](https://github.com/espressif/esp-zigbee-sdk/blob/release/v1.0/RELEASE_NOTES.md). Phải build cả 5 profile và kiểm thử trên bo để xác nhận bản firmware này với 5.4.5; xem riêng kết quả lịch sử ở phần 12.
 
@@ -52,7 +54,7 @@ Không tự đổi sang Zigbee SDK 2.x vì nhánh đó thay đổi API. Changelo
 ```text
 Firmware/
 ├── CMakeLists.txt                  # Project ESP-IDF, chỉ chấp nhận ESP32-C6
-├── sdkconfig.defaults              # Flash 8 MB, USB console, partition, Zigbee
+├── sdkconfig.defaults              # Flash 4 MB, USB console, partition, Zigbee
 ├── partitions.csv                 # NVS, ứng dụng, zb_storage, zb_fct
 ├── config/
 │   ├── gw.defaults                # Coordinator, ID 0, ZCZR
@@ -154,7 +156,7 @@ SHT40 dùng CRC polynomial `0x31`, init `0xFF`. Công thức chuyển đổi và
 - GW và Router cần nguồn liên tục. USB console mặc định dùng USB Serial/JTAG tích hợp ESP32-C6.
 - Nếu board có hai cổng USB, chọn cổng nối USB native để xem console mặc định. Cổng USB–UART bridge có thể nạp được nhưng không hiện log USB native.
 - Nếu chỉ có USB–UART bridge, đổi `Component config → ESP System Settings → Channel for console output → Default: UART0`, baud 115200. Tên menu có thể khác nhẹ giữa bản extension/IDE.
-- Flash cấu hình **8 MB** khớp N8. Bản này có một app partition 2 MB; không có OTA slots. `zb_storage` và `zb_fct` giữ trạng thái Zigbee, không xóa khi reboot thường.
+- Flash mặc định **4 MB**; N8 có thể dùng layout 4 MB. Bản này có một app partition 2 MB, kết thúc bảng tại `0x221000`; không có OTA slots. `zb_storage` và `zb_fct` giữ trạng thái Zigbee, không xóa khi reboot thường. Với build cũ, đổi flash trong menuconfig từng profile, không chỉ sửa defaults.
 - Nạp firmware qua USB không chứng minh phương án pin/LDO đã phù hợp; phần Hardware cần đo dòng và sụt áp riêng.
 
 ## 6. Giao thức ứng dụng và transport
@@ -510,7 +512,7 @@ Các kiểm thử này chạy trực tiếp các module C dùng trong firmware, 
 | Port busy | Đóng IDF monitor/capture/serial terminal đang giữ cổng |
 | Không join | GW đang mở join; channel/Extended PAN giống nhau; kiểm tra credential mạng cũ |
 | Đổi channel nhưng log vẫn channel cũ | Mạng lưu bền đang được khôi phục; cần quy trình commissioning lại |
-| `sensor_error` liên tục | Nguồn 3,3 V, GND, chân SDA/SCL, pull-up, địa chỉ 0x44, dây và CRC |
+| `sensor_error` liên tục | Nguồn 3,3 V, GND, chân SDA/SCL, pull-up, địa chỉ SHT40 đã cấu hình, dây và CRC |
 | Sensor đã erase mà GW bỏ dữ liệu | Boot counter nguồn reset; reboot GW để xóa cache phiên cũ |
 | Node báo TX nhưng không thấy data | Kiểm tra tất cả mảnh/ACK timeout, cluster/profile, mạng, queue và Serial |
 | Node có data nhưng không có ACK | Kiểm tra đường về/parent; PDR và ACK ratio là hai chỉ số khác nhau |
@@ -519,7 +521,7 @@ Các kiểm thử này chạy trực tiếp các module C dùng trong firmware, 
 
 ## 12. Kiểm chứng và công việc trên phần cứng
 
-**Trạng thái môi trường đích Windows + ESP-IDF 5.4.5:** đã đồng bộ tài liệu cài đặt/config/build/flash; chưa ghi nhận build đủ 5 profile hoặc nạp bo với phiên bản này trong lần cập nhật tài liệu. Chạy lại theo [test plan T0–T13](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md) và lưu kết quả mới. Không đổi nhãn các kết quả cũ bên dưới thành 5.4.5.
+**Trạng thái Windows + ESP-IDF 5.4.5:** xem kết quả mới tại [review 07/12/2026](REVIEW_2026-12-07.md). Chưa nạp bo/đo RF. Không đổi nhãn các kết quả lịch sử bên dưới thành 5.4.5.
 
 **Kết quả lịch sử — ngày 18/11/2026, macOS ARM64, ESP-IDF 5.5.1:**
 

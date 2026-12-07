@@ -22,6 +22,7 @@ static const char *TAG = "ZIGBEE";
 static EventGroupHandle_t events;
 static QueueHandle_t rx_queue, tx_queue;
 static uint32_t retry_delay_ms = 1000;
+static TaskHandle_t worker_task_handle;
 
 /* Diagnostic snapshots are separate from per-packet application metadata. */
 static void diagnostics_task(void *arg)
@@ -29,6 +30,14 @@ static void diagnostics_task(void *arg)
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(30000));
+        /* Measure even while disconnected, when retry paths are exercised. */
+        if (worker_task_handle)
+            ESP_LOGI("WSN_STACK", "task=%s min_free_bytes=%u",
+                     WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR ? "gateway" : "transport",
+                     (unsigned)uxTaskGetStackHighWaterMark(worker_task_handle));
+#if WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR
+        gateway_serial_log_stack_usage();
+#endif
         if (!zigbee_is_joined()) continue;
         esp_zb_nwk_neighbor_info_t neighbors[16];
         size_t count = 0;
@@ -384,9 +393,9 @@ esp_err_t zigbee_init(void)
     };
     ESP_ERROR_CHECK(esp_zb_platform_config(&platform));
 #if WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR
-    BaseType_t result = xTaskCreate(gateway_worker, "gateway", 8192, NULL, 4, NULL);
+    BaseType_t result = xTaskCreate(gateway_worker, "gateway", 8192, NULL, 4, &worker_task_handle);
 #else
-    BaseType_t result = xTaskCreate(sensor_worker, "transport", 4096, NULL, 4, NULL);
+    BaseType_t result = xTaskCreate(sensor_worker, "transport", 4096, NULL, 4, &worker_task_handle);
 #endif
     if (result != pdPASS) return ESP_ERR_NO_MEM;
     if (xTaskCreate(diagnostics_task, "diagnostics", 4096, NULL, 2, NULL) != pdPASS) return ESP_ERR_NO_MEM;
