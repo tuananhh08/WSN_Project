@@ -1,6 +1,6 @@
 # Receiver và Dashboard WSN
 
-Phần mềm PC nhận **Serial firmware v1**, lưu SQLite/raw log và hiển thị bằng Streamlit. Không tự tạo mạng Zigbee. Contract đã được duyệt ngày 07/12/2026: [chi tiết](../Firmware/MESSAGE_FORMAT_PROPOSAL.md).
+Phần mềm PC nhận **Serial firmware v1**, lưu SQLite và raw log, rồi hiển thị bằng Streamlit. [Đặc tả Serial v1](../Firmware/README.md#serial-v1).
 
 ## Cài đặt và demo
 
@@ -60,4 +60,4 @@ $env:CJSON_DIR = 'C:/Espressif/frameworks/esp-idf-v5.4.5/components/json/cJSON'
 .\.venv\Scripts\python.exe -m unittest discover -s . -v
 ```
 
-Cần GCC host cho test encoder C thực tế và dependency requirements.txt cho Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả 07/12/2026: **18/18 PASS**, gồm 14 test receiver/contract/logic và 4 test Dashboard; chưa nối Serial thật. Xem [review](../Firmware/REVIEW_2026-12-07.md).
+Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 07/12/2026 đạt **18/18**, gồm 14 test receiver/contract/logic và 4 test Dashboard. Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).

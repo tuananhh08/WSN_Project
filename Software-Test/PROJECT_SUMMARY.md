@@ -1,6 +1,6 @@
 # PROJECT WSN EE4552 – PROJECT SUMMARY
 
-> **Cập nhật 07/12/2026:** Serial v1, migration DB có backup, status/sensor_error/null, topology demo N1/N2 Router và N3/N4 ED đã triển khai; 18/18 test PC đạt. Xem [README hiện hành](README.md) và [review](../Firmware/REVIEW_2026-12-07.md). Các mục tiến độ SV3 bên dưới được giữ làm ghi nhận lịch sử, không thay cho kết quả mới; RF/PCB/năng lượng chưa đo.
+> **Trạng thái hiện tại.** Phần mềm PC hỗ trợ Serial v1, migration DB có backup, trạng thái node và lỗi cảm biến. Demo dùng N1/N2 làm Router, N3/N4 làm End Device. Kiểm thử PC đạt 18/18. Các mục tiến độ SV3 bên dưới ghi lại kế hoạch và kết quả demo trước đó. [Hướng dẫn hiện hành](README.md) · [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).
 
 ## 1. Tổng quan dự án
 
