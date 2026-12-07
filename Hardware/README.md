@@ -1,6 +1,6 @@
 # Checklist phần cứng WSN — cập nhật 07/12/2026
 
-Chưa có schematic/PCB trong thư mục này; checklist không xác nhận phần cứng đã hoàn thành. [Kết quả review firmware](../Firmware/REVIEW_2026-12-07.md).
+Checklist này dùng khi thiết kế schematic và PCB. [Tổng hợp firmware](../Firmware/README.md).
 
 - **Module:** mặc định firmware dùng flash 4 MB, partition kết thúc ở `0x221000`. Chốt mã module thực tế trong BOM; kiểm cả footprint, antenna keep-out và pinout. Dùng N8 không bắt buộc tận dụng toàn bộ 8 MB; build cũ cần kiểm sdkconfig từng node.
 - **Sensor:** ưu tiên ghi đầy đủ mã mua hàng. SHT40-AD1B có địa chỉ `0x44`; BD1B `0x45`; CD1B `0x46`. Menuconfig `WSN_SHT40_I2C_ADDRESS` phải khớp IC; không đổi được địa chỉ silicon bằng firmware. [Datasheet Sensirion](https://storage.googleapis.com/com-sensirion-headless-stage/documents/33FD6951/6A7C10A0/HT_DS_Datasheet_SHT4x_V7.3.pdf).

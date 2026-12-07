@@ -4,7 +4,7 @@
 
 > **Môi trường triển khai firmware:** Windows 10/11 + Visual Studio Code + ESP-IDF **5.4.5**, target `esp32c6`, `esp-zigbee-lib 1.6.8` và `esp-zboss-lib 1.6.4`.
 >
-> Bắt đầu với [hướng dẫn sử dụng và test plan](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md). Manifest/lock đã cập nhật cho 5.4.5, mặc định flash **4 MB**. Xem [review và tiến độ ngày 07/12/2026](../Firmware/REVIEW_2026-12-07.md) và [contract Serial v1 đã duyệt](../Firmware/MESSAGE_FORMAT_PROPOSAL.md). Software-Test nhận schema firmware; mục tiêu 2-hop và Sleepy ED vẫn cần triển khai/đo trên bo. Mã N8 trong kế hoạch BOM bên dưới là lựa chọn cũ, cần chốt mã thực tế theo [checklist PCB](../Hardware/README.md).
+> Cấu hình hiện hành dùng flash **4 MB** và Serial v1. Mã N8 bên dưới là lựa chọn từ kế hoạch BOM ban đầu. [Tổng hợp firmware](../Firmware/README.md) · [Hướng dẫn sử dụng](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md) · [Checklist PCB](../Hardware/README.md).
 
 ## 1. Tổng quan và mục tiêu
 

@@ -4,7 +4,7 @@
 
 **Công nghệ:** ESP-IDF 5.4.5 · ESP Zigbee 1.6.8 · ZBOSS 1.6.4 · Python · SQLite · Streamlit.
 
-> **Trạng thái ngày 07/12/2026:** **5/5 profile firmware build/link đạt** trên ESP-IDF 5.4.5, flash 4 MB; đã đồng bộ Serial v1 với phần mềm PC; **18/18** kiểm thử phần mềm đạt, bao gồm Dashboard. Chưa xác nhận hoạt động trên bo thật, 2-hop, rejoin hoặc thời lượng pin. Kết quả build từng profile được ghi tại [nhật ký kiểm chứng](Firmware/REVIEW_2026-12-07.md).
+> **Kết quả kiểm chứng ngày 07/12/2026:** **5/5 profile** build trên ESP-IDF 5.4.5 với flash 4 MB. **18/18 kiểm thử phần mềm PC** đạt, bao gồm Serial v1 và Dashboard. 2-hop, rejoin và thời lượng pin cần đo trên bo thật. [Kết quả kiểm chứng firmware](Firmware/README.md#kết-quả-kiểm-chứng).
 
 ## Nội dung
 
@@ -21,20 +21,22 @@
 
 ```mermaid
 flowchart LR
-    subgraph FIELD["Thiết bị cảm biến"]
+    subgraph FIELD [Thiết bị cảm biến]
         S["SHT40"] -->|I²C 100 kHz| MCU["ESP32-C6<br/>Router hoặc End Device"]
     end
-    subgraph NETWORK["Mạng Zigbee"]
-        MCU -->|Report JSON chia mảnh| R["Router trung gian<br/>Chuyển tiếp tầng NWK"]
+    subgraph NETWORK [Mạng Zigbee]
+        R["Router trung gian<br/>Chuyển tiếp tầng NWK"]
         R --> GW["ESP32-C6 Coordinator<br/>Ráp gói · kiểm tra · ACK"]
-        MCU -. Đường trực tiếp nếu có .-> GW
     end
-    subgraph PC["Máy tính"]
-        GW -->|USB Serial · JSONL| RX["gateway.py<br/>Kiểm schema · chống trùng"]
+    subgraph PC [Máy tính]
+        RX["gateway.py<br/>Kiểm schema · chống trùng"]
         RX --> DB[("SQLite<br/>Report và trạng thái")]
         RX --> LOG["Raw log JSONL"]
         DB --> UI["Streamlit Dashboard<br/>Nhiệt độ · Online · CSV"]
     end
+    MCU -->|Report JSON chia mảnh| R
+    MCU -.->|Đường trực tiếp nếu có| GW
+    GW -->|USB Serial · JSONL| RX
 ```
 
 **Gateway trên bo** là Zigbee Coordinator. **Receiver trên PC** là chương trình `gateway.py`; chương trình này đọc Serial, không tạo mạng Zigbee. Dashboard đọc SQLite và không trực tiếp điều khiển radio.
@@ -47,7 +49,7 @@ flowchart BT
     N4["N4 · End Device<br/>SHT40 · nguồn pin dự kiến"] -->|Nhánh 2-hop mục tiêu| N2["N2 · Router<br/>SHT40 · nguồn ổn định"]
     N1 -->|1-hop mục tiêu| GW["GW · Coordinator<br/>Node ID 0"]
     N2 -->|1-hop mục tiêu| GW
-    N1 <-. Liên kết dự phòng cần kiểm chứng .-> N2
+    N1 -.-|Liên kết dự phòng cần kiểm chứng| N2
     GW -->|USB Serial| PC["PC · Receiver và Dashboard"]
 ```
 
@@ -73,12 +75,12 @@ sequenceDiagram
     Note over ED: CRC/sensor lỗi → status=sensor_error, temperature=null
     ED->>R: Report mỗi 10 s · JSON v1 chia mảnh
     R->>GW: Zigbee NWK chuyển tiếp
-    Note over GW: Ráp gói ≤ 3 s; kiểm schema và boot/sequence
+    Note over GW: Ráp gói trong 3 s, kiểm tra schema và boot/sequence
     GW-->>R: ACK ứng dụng cho report mới hoặc trùng hợp lệ
     R-->>ED: ACK (node chờ tối đa 4 s)
-    Note over ED: ACK timeout: ghi log, không retry report ở ứng dụng
+    Note over ED: Ghi log khi hết thời gian chờ ACK, không gửi lại report ở ứng dụng
     GW->>PC: Record data mới và các sự kiện status
-    PC->>DB: Lưu report/status; giữ raw log riêng
+    PC->>DB: Lưu report và trạng thái, giữ raw log riêng
     UI->>DB: Đọc run được chọn khi tải/làm mới
     DB-->>UI: Nhiệt độ, trạng thái và lịch sử
 ```
@@ -88,13 +90,13 @@ ACK xác nhận report tại GW, **không xác nhận SQLite đã lưu hay Dashb
 ```mermaid
 flowchart TD
     IN["Dòng Serial"] --> RAW["Lưu raw log với thời gian UTC của PC"]
-    RAW --> CHECK{JSON và schema hợp lệ?}
+    RAW --> CHECK{"JSON và schema hợp lệ?"}
     CHECK -->|Không| DROP["Ghi lý do bỏ qua · tiếp tục đọc"]
-    CHECK -->|Có| TYPE{Loại record}
+    CHECK -->|Có| TYPE{"Loại record"}
     TYPE -->|status| EVENT["Lưu sự kiện Online hoặc Offline"]
-    TYPE -->|data| DEDUP{Trùng run, node, boot, seq?}
+    TYPE -->|data| DEDUP{"Trùng run, node, boot, seq?"}
     DEDUP -->|Có| DUP["Không thêm report hoặc làm mới trạng thái"]
-    DEDUP -->|Không| SENSOR{status cảm biến}
+    DEDUP -->|Không| SENSOR{"Trạng thái cảm biến"}
     SENSOR -->|ok| VALUE["Lưu nhiệt độ hợp lệ"]
     SENSOR -->|sensor_error| NULL["Lưu nhiệt độ NULL · node vẫn có thể Online"]
     VALUE --> UI["Dashboard và CSV"]
@@ -132,7 +134,7 @@ Các ví dụ trên minh họa contract, không phải số đo thực nghiệm.
 - `hop_count`, `rssi`, `lqi`: hiện null trên Serial khi chưa có phép đo được xác nhận. `source_addr` là địa chỉ nguồn report, không phải relay.
 - RTT hiện nằm trong log ACK tại node gửi; Dashboard không tự điền RTT cho dữ liệu thật.
 
-Chi tiết schema, khác biệt trước sửa và quyết định đồng bộ: [Contract Serial v1](Firmware/MESSAGE_FORMAT_PROPOSAL.md).
+Xem [đặc tả Serial v1](Firmware/README.md#serial-v1) để đối chiếu schema và kiểu dữ liệu từng trường.
 
 ## Chạy demo Dashboard
 
@@ -206,7 +208,7 @@ $env:CJSON_DIR = 'C:/Espressif/frameworks/esp-idf-v5.4.5/components/json/cJSON'
 Software-Test/.venv/Scripts/python.exe -m unittest discover -s Software-Test -v
 ```
 
-Test contract biên dịch encoder firmware C bằng **GCC host**; đặt `CJSON_DIR` theo máy của bạn. Thiếu GCC/cJSON hoặc Streamlit thì test tương ứng báo skip, không được tính là đã kiểm chứng. Host tests C đầy đủ và test trên bo được mô tả trong [Firmware Summary](Firmware/Firmware_Summary.md).
+Test contract biên dịch encoder C bằng **GCC host**. Đặt `CJSON_DIR` theo máy của bạn và cài Streamlit để chạy đủ các test. Xem [hướng dẫn kiểm thử trên PC và trên bo](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#kiểm-thử-trên-pc).
 
 **Đã kiểm chứng trên PC:** parser v1, data/status/null, duplicate/reboot/wrap, buffer Serial, migration có backup, encoder C và 4 kịch bản Dashboard. Chưa kiểm chứng I²C/RF trên hardware.
 
@@ -238,9 +240,7 @@ docs/PROJECT_PLAN.md      Kế hoạch và phạm vi đồ án lưu trữ
 ## Tài liệu và lộ trình
 
 - [Hướng dẫn triển khai, đo kiểm và nghiệm thu](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md)
-- [Kiến trúc firmware](Firmware/Firmware_Summary.md)
-- [Contract bản tin đã duyệt](Firmware/MESSAGE_FORMAT_PROPOSAL.md)
-- [Nhật ký review và kiểm chứng](Firmware/REVIEW_2026-12-07.md)
+- [Tổng hợp firmware, giao thức và kết quả kiểm chứng](Firmware/README.md)
 - [Hướng dẫn phần mềm PC](Software-Test/README.md)
 - [Checklist PCB và nguồn](Hardware/README.md)
 - [Kế hoạch đồ án và các mốc tuần](docs/PROJECT_PLAN.md)
