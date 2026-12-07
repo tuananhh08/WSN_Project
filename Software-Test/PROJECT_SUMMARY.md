@@ -1,5 +1,7 @@
 # PROJECT WSN EE4552 – PROJECT SUMMARY
 
+> **Cập nhật 07/12/2026:** Serial v1, migration DB có backup, status/sensor_error/null, topology demo N1/N2 Router và N3/N4 ED đã triển khai; 18/18 test PC đạt. Xem [README hiện hành](README.md) và [review](../Firmware/REVIEW_2026-12-07.md). Các mục tiến độ SV3 bên dưới được giữ làm ghi nhận lịch sử, không thay cho kết quả mới; RF/PCB/năng lượng chưa đo.
+
 ## 1. Tổng quan dự án
 
 **Tên dự án:** Wireless Sensor Network – Giám sát nhiệt độ tòa nhà nhiều phòng.
@@ -17,7 +19,7 @@
 - Database: SQLite.
 - Dashboard: Streamlit.
 
-**Hướng dẫn triển khai:** theo [tài liệu Windows + ESP-IDF 5.4.5 và test plan](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md). Trước khi build, xử lý ràng buộc manifest/lock cũ theo mục 3.5; trước khi nhận dữ liệu thật, đồng bộ schema Serial theo mục 7. Kết quả mô phỏng SV3 trong tài liệu này không xác nhận firmware đã build/chạy trên 5.4.5.
+**Hướng dẫn triển khai:** theo [tài liệu Windows + ESP-IDF 5.4.5 và test plan](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md). Manifest/lock đã cập nhật và schema Serial đã đồng bộ theo phương án A. Kết quả mô phỏng SV3 trong tài liệu này không xác nhận firmware đã build/chạy trên 5.4.5.
 
 ## 2. Kiến trúc và cấu hình dự kiến
 

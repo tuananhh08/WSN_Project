@@ -1,143 +1,117 @@
-"""EE4552 - Temperature & Network Metrics Dashboard from SQLite gateway data."""
+"""Temperature dashboard for firmware v1 and preserved historical SQLite runs."""
 from datetime import datetime, timezone
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
 import pandas as pd
 import streamlit as st
 
+from dashboard_logic import NODE_ROLES, node_state, sequence_span
+
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "wsn.db"
 
-NODE_ROLES = {
-    "N1": "End Device (Phòng 101)",
-    "N2": "Router / Relay chính (Phòng 102)",
-    "N3": "End Device (Phòng 201)",
-    "N4": "Router / Relay dự phòng (Phòng 202)",
-}
-
 st.set_page_config(page_title="EE4552 WSN Dashboard", layout="wide")
 st.title("Giám sát nhiệt độ tòa nhà – Zigbee Mesh WSN")
-st.caption("EE4552 | Coordinator ESP32-C6 -> USB Serial -> Python -> SQLite -> Streamlit")
-
+st.caption("ESP32-C6 → USB Serial v1 → SQLite · N1/N2 Router, N3/N4 End Device")
 if not DB_PATH.exists():
-    st.info("Chưa có dữ liệu. Chạy thử: python gateway.py --demo-failover")
+    st.info("Chưa có dữ liệu. Chạy: python gateway.py --demo-failover")
     st.stop()
 
-if st.button("Làm mới dữ liệu"):
-    st.rerun()
-
-with sqlite3.connect(DB_PATH) as db:
+# Read only: migration belongs to the receiver and includes a backup.
+with closing(sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True)) as db:
     df = pd.read_sql_query("SELECT * FROM packets ORDER BY id", db)
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    events = pd.read_sql_query("SELECT * FROM node_events ORDER BY id", db) if "node_events" in tables else pd.DataFrame()
 
-if df.empty:
-    st.warning("Cơ sở dữ liệu đang trống.")
+if "status" not in df:
+    df["status"] = "ok"
+    df["input_schema"] = "legacy"
+run_ids = set(df["run_id"]) | (set(events["run_id"]) if not events.empty else set())
+if not run_ids:
+    st.info("Chưa có bản tin hoặc trạng thái node.")
     st.stop()
-
-runs = sorted(df["run_id"].unique())
-run_id = st.sidebar.selectbox("Lần thử nghiệm (Run ID)", runs, index=len(runs) - 1)
-limit = st.sidebar.number_input("Ngưỡng cảnh báo nhiệt độ (°C)", min_value=0.0, max_value=80.0, value=30.0)
-period = st.sidebar.number_input("Chu kỳ gửi dự kiến (giây)", min_value=1, value=10)
-
+st.button("Làm mới dữ liệu")
+st.caption("Bấm Làm mới để cập nhật dữ liệu và timeout Online/Offline.")
+run_id = st.sidebar.selectbox("Lần thử nghiệm (Run ID)", sorted(run_ids), index=len(run_ids) - 1)
+limit = st.sidebar.number_input("Ngưỡng cảnh báo (°C)", min_value=0.0, max_value=80.0, value=30.0)
+timeout = st.sidebar.number_input("Timeout nhận trên PC (giây)", min_value=1, value=35,
+                                  help="Khớp cấu hình firmware; tăng khi report period tăng. Mặc định report 10 s, timeout 35 s.")
 view = df.loc[df["run_id"] == run_id].copy()
-view["received_at"] = pd.to_datetime(view["received_at"], utc=True)
-view.sort_values("received_at", inplace=True)
-
-if view["demo"].any():
-    st.warning("DỮ LIỆU GIẢ LẬP (DEMO): Chỉ dùng kiểm thử phần mềm, không dùng làm số liệu báo cáo thực nghiệm.")
+ev = events.loc[events["run_id"] == run_id].copy() if not events.empty else events.copy()
+is_demo = bool(view["demo"].any() or (not ev.empty and ev["demo"].any()))
+if is_demo:
+    st.warning("DỮ LIỆU GIẢ LẬP: tuyến và failover chỉ là kịch bản, không phải bằng chứng RF. Thời gian dừng ở cuối demo.")
 else:
-    st.success("DỮ LIỆU THỰC TẾ TỪ COORDINATOR ESP32-C6 (USB SERIAL).")
+    st.info("Dữ liệu nhận qua PC. PDR thực nghiệm cần đối chiếu TX log; chưa suy tuyến từ Node ID.")
+if not view.empty and (view["input_schema"] == "legacy").any():
+    st.warning("Run legacy: lưu nguyên dữ liệu lịch sử. Nhãn role hiện tại không xác minh topology của demo cũ.")
 
-# 1. Hien thi trang thai 4 Node
-st.subheader("1. Trạng thái các nút mạng")
-cols = st.columns(4)
-ref_now = view["received_at"].max().to_pydatetime() if view["demo"].any() else datetime.now(timezone.utc)
-
-for idx, node in enumerate(("N1", "N2", "N3", "N4")):
-    part = view.loc[view["node_id"] == node]
-    cols[idx].markdown(f"**{node}** – {NODE_ROLES[node]}")
-    if part.empty:
-        cols[idx].metric("Nhiệt độ", "--")
-        cols[idx].caption("Chưa có dữ liệu")
-        continue
-
-    last = part.iloc[-1]
-    val = last["temp_c"]
-    age = (ref_now - last["received_at"].to_pydatetime()).total_seconds()
-    is_online = age <= 2.5 * period
-
-    cols[idx].metric("Nhiệt độ", f"{val:.2f} °C")
-    route_txt = f"{last['route_hops']} hop (qua {last['relay_id']})" if pd.notna(last["route_hops"]) else "Chưa rõ tuyến"
-    if is_online:
-        cols[idx].caption(f"🟢 Online | {route_txt}")
+st.subheader("Trạng thái các node")
+all_stamps = list(view["received_at"]) + (list(ev["received_at"]) if not ev.empty else [])
+now = max(datetime.fromisoformat(s) for s in all_stamps) if is_demo else datetime.now(timezone.utc)
+for column, node in zip(st.columns(4), NODE_ROLES):
+    packets = view.loc[view["node_id"] == node].sort_values(["received_at", "id"])
+    node_events = ev.loc[ev["node_id"] == node].sort_values(["received_at", "id"]) if not ev.empty else ev
+    last = packets.iloc[-1].to_dict() if not packets.empty else None
+    last_event = node_events.iloc[-1].to_dict() if not node_events.empty else None
+    state = node_state(last, last_event, now, timeout)
+    column.markdown(f"**{node}** · {NODE_ROLES[node]}")
+    temp = state["temperature"]
+    column.metric("Nhiệt độ gần nhất", "--" if temp is None or pd.isna(temp) else f"{temp:.2f} °C")
+    column.caption(state["label"])
+    if last and last["status"] == "sensor_error":
+        column.warning("Lỗi cảm biến; không có nhiệt độ hợp lệ.")
+    if state["online"] and temp is not None and pd.notna(temp) and temp > limit:
+        column.warning(f"Vượt ngưỡng {limit} °C")
+    if last and pd.notna(last["route_hops"]):
+        column.caption(f"{last['route_hops']:g} hop · qua {last['relay_id']} · " + ("mô phỏng" if is_demo else "legacy"))
     else:
-        cols[idx].error(f"🔴 Mất kết nối ({age:.0f}s trước)")
+        column.caption("Tuyến chưa được đo")
 
-    if val > limit:
-        cols[idx].warning(f"⚠️ Vượt ngưỡng {limit}°C")
+if not view.empty:
+    st.subheader("Bản tin nhận và khoảng sequence quan sát")
+    st.caption("Tỷ lệ dưới đây không phải PDR thực nghiệm: không biết mất gói ở hai đầu cửa sổ. Tách boot, xử lý wrap uint32; span mơ hồ để trống. Sensor_error vẫn là report nhận thành công.")
+    rows = []
+    for node, part in view.groupby("node_id"):
+        spans = [sequence_span(boot["seq"]) for _, boot in part.groupby("boot_id")]
+        span = sum(spans) if all(x is not None for x in spans) else None
+        received = len(part.drop_duplicates(["boot_id", "seq"]))
+        rows.append({"Node": node, "Report nhận": received,
+                     "Lỗi cảm biến": int((part["status"] == "sensor_error").sum()),
+                     "Khoảng sequence": span,
+                     "Nhận / khoảng sequence (%)": round(received / span * 100, 2) if span else None})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
-# 2. Thong ke chi tieu mang (PDR, RTT, RSSI, Reroute T6)
-st.subheader("2. Chỉ tiêu đánh giá mạng (Phục vụ báo cáo T2 – T6)")
-metrics_rows = []
-for node in ("N1", "N2", "N3", "N4"):
-    part = view.loc[view["node_id"] == node]
-    if part.empty:
-        continue
-    # Tinh tong goi da phat dua tren seq trong tung phien boot_id
-    expected_pkts = 0
-    for _, b_df in part.groupby("boot_id"):
-        expected_pkts += int(b_df["seq"].max() - b_df["seq"].min() + 1)
-    rx_pkts = len(part)
-    pdr = (rx_pkts / expected_pkts * 100.0) if expected_pkts > 0 else 0.0
-    avg_rtt = part["rtt_ms"].dropna().mean()
-    avg_rssi = part["rssi"].dropna().mean()
-    routes_used = " -> ".join(part["relay_id"].fillna("?").unique())
+    if is_demo and "firmware-v1" in set(view["input_schema"]):
+        for node in ("N3", "N4"):
+            part = view.loc[view["node_id"] == node].sort_values(["received_at", "id"])
+            if part["relay_id"].nunique() > 1:
+                st.info(f"Kịch bản mô phỏng {node}: " + " → ".join(part["relay_id"].dropna().unique()) +
+                        ". Khoảng trống report không phải thời gian rejoin đo được.")
 
-    metrics_rows.append({
-        "Node ID": node,
-        "Gói nhận / Dự kiến": f"{rx_pkts} / {expected_pkts}",
-        "PDR (%)": round(pdr, 2),
-        "RTT TB (ms)": round(avg_rtt, 1) if pd.notna(avg_rtt) else None,
-        "RSSI TB (dBm)": round(avg_rssi, 1) if pd.notna(avg_rssi) else None,
-        "Tuyến Relay ghi nhận": routes_used,
-    })
+    good = view.loc[(view["status"] == "ok") & view["temp_c"].notna()].copy()
+    st.subheader("Nhiệt độ (°C)")
+    if not good.empty:
+        good["received_at"] = pd.to_datetime(good["received_at"], utc=True)
+        st.line_chart(good.pivot_table(index="received_at", columns="node_id", values="temp_c", aggfunc="mean"))
+    else:
+        st.info("Chưa có phép đo nhiệt độ hợp lệ trong run này.")
+    for field, label in (("rssi", "RSSI (dBm)"), ("rtt_ms", "RTT (ms)")):
+        measured = view.loc[view[field].notna()].copy()
+        if not measured.empty:
+            st.subheader(label)
+            st.caption("Metadata legacy/nguồn đo được cung cấp; không phải chất lượng toàn tuyến hoặc phép trừ hai uptime.")
+            measured["received_at"] = pd.to_datetime(measured["received_at"], utc=True)
+            st.line_chart(measured.pivot_table(index="received_at", columns="node_id", values=field, aggfunc="mean"))
+    st.subheader("Lịch sử report")
+    st.dataframe(view.sort_values(["received_at", "id"], ascending=False), hide_index=True, use_container_width=True)
+    st.download_button("Xuất CSV report", view.to_csv(index=False).encode("utf-8-sig"),
+                       f"{run_id}_readings.csv", "text/csv")
 
-st.dataframe(pd.DataFrame(metrics_rows), use_container_width=True, hide_index=True)
-
-# Phat hien su kien chuyen tuyen (Reroute T6)
-for node in ("N1", "N3"):
-    part = view.loc[view["node_id"] == node].copy()
-    if len(part) >= 2 and part["relay_id"].nunique() > 1:
-        part["prev_relay"] = part["relay_id"].shift(1)
-        part["prev_time"] = part["received_at"].shift(1)
-        switches = part[(part["relay_id"] != part["prev_relay"]) & part["prev_relay"].notna()]
-        for _, sw in switches.iterrows():
-            gap_s = (sw["received_at"] - sw["prev_time"]).total_seconds()
-            st.info(
-                f"🔄 **Phát hiện tự định tuyến lại (Reroute - T6) trên {node}:** "
-                f"Chuyển từ Relay `{sw['prev_relay']}` sang `{sw['relay_id']}` tại gói `seq={sw['seq']}`. "
-                f"Khoảng gián đoạn giữa 2 gói liên tiếp: **{gap_s:.1f} giây**."
-            )
-
-# 3. Bieu do nhiet do va RTT
-col_c1, col_c2 = st.columns(2)
-with col_c1:
-    st.subheader("3. Biểu đồ nhiệt độ (°C)")
-    chart_temp = view.pivot_table(index="received_at", columns="node_id", values="temp_c", aggfunc="mean")
-    st.line_chart(chart_temp)
-
-with col_c2:
-    st.subheader("4. Biểu đồ độ trễ khứ hồi RTT (ms)")
-    chart_rtt = view.pivot_table(index="received_at", columns="node_id", values="rtt_ms", aggfunc="mean")
-    st.line_chart(chart_rtt)
-
-# 4. Lich su ban tin & Xuat CSV
-st.subheader("5. Nhật ký bản tin chi tiết")
-show = view[["received_at", "node_id", "boot_id", "seq", "temp_c", "route_hops", "relay_id", "rssi", "rtt_ms", "run_id", "demo"]]
-st.dataframe(show.sort_values("received_at", ascending=False), use_container_width=True)
-st.download_button(
-    "Xuất dữ liệu CSV thực nghiệm",
-    data=show.to_csv(index=False).encode("utf-8-sig"),
-    file_name=f"{run_id}_readings.csv",
-    mime="text/csv",
-)
+if not ev.empty:
+    st.subheader("Sự kiện trạng thái")
+    st.dataframe(ev.sort_values(["received_at", "id"], ascending=False), hide_index=True, use_container_width=True)
+    st.download_button("Xuất CSV trạng thái", ev.to_csv(index=False).encode("utf-8-sig"),
+                       f"{run_id}_events.csv", "text/csv")
