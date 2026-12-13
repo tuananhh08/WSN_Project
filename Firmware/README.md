@@ -14,7 +14,7 @@ Firmware ESP32-C6 thu thập nhiệt độ SHT40, chuyển report qua Zigbee và
 
 - Target **esp32c6**, ESP-IDF **5.4.5**, Zigbee **1.6.8**, ZBOSS **1.6.4**. [Manifest](main/idf_component.yml) chấp nhận IDF 5.4.5 đến trước 5.6.0. [Lock](dependencies.lock) được resolve trên 5.4.5.
 - Flash mặc định **4 MB**. [Bảng partition](partitions.csv) có app factory **2 MiB**, vùng lưu Zigbee riêng và kết thúc tại **0x221000**. Layout không có OTA slot.
-- Zigbee kênh **13**, PAN ID khi tạo mạng **0x1234**, Extended PAN **0x57534E54454D5001**. GW mở join **180 s** khi khởi động. Các bo dùng cùng kênh và Extended PAN ID.
+- Zigbee kênh **13**, PAN ID khi tạo mạng **0x1234**, Extended PAN **0x57534E54454D5001**. GW mở join **180 s** khi khởi động; nhấn nút BOOT (GPIO9) để mở lại. Các bo dùng cùng kênh và Extended PAN ID.
 - Lấy mẫu mỗi **5 s**, gửi mỗi **10 s**, Offline sau **35 s** không có report mới. GPIO6 SDA, GPIO7 SCL, I²C **100 kHz**, SHT40 mặc định **0x44**. Xem [Kconfig](main/Kconfig.projbuild) và [checklist PCB](../Hardware/README.md).
 
 ## Kiến trúc và trạng thái mạng
@@ -22,7 +22,7 @@ Firmware ESP32-C6 thu thập nhiệt độ SHT40, chuyển report qua Zigbee và
 1. Task sensor đọc SHT40 và kiểm CRC trên I²C. Lỗi cảm biến sinh report có trạng thái sensor_error và nhiệt độ null.
 2. Task transport phân mảnh report và chờ ACK. Router vừa gửi dữ liệu cảm biến của mình vừa chuyển tiếp gói của các node khác ở tầng Zigbee NWK.
 3. GW nhận mảnh qua callback Zigbee, chuyển vào queue và ráp gói trong task gateway. Mỗi Node ID có một slot ráp gói. Task Serial xuất dữ liệu từ queue riêng.
-4. GW dùng khóa **node_id, boot_id, seq_num** và cửa sổ 64 sequence để chống trùng, kể cả report đến đảo thứ tự trong cửa sổ. Sequence uint32 có thể quay vòng. Gói cũ hoặc trùng không gia hạn Online. Report sensor_error hợp lệ vẫn duy trì trạng thái Online.
+4. Khi node đã Offline, GW chấp nhận boot_id bất kỳ (kể cả nhỏ hơn sau erase-flash); boot_id đầu tiên sau khi xóa NVS được chọn ngẫu nhiên. GW dùng khóa **node_id, boot_id, seq_num** và cửa sổ 64 sequence để chống trùng, kể cả report đến đảo thứ tự trong cửa sổ. Sequence uint32 có thể quay vòng. Gói cũ hoặc trùng không gia hạn Online. Report sensor_error hợp lệ vẫn duy trì trạng thái Online.
 5. Zigbee BDB khôi phục mạng đã lưu hoặc tạo/join mạng mới. Khi mất link, firmware xóa cờ ready và lên lịch khởi tạo lại. Cờ ready sau khôi phục trạng thái lưu chưa xác nhận đã có traffic qua radio.
 
 Các tuyến mục tiêu là **N3 → N1 → GW** và **N4 → N2 → GW**. Parent do stack chọn. Permit join có thể giới hạn nơi nhận association, còn đường NWK có thể đổi trong lúc chạy hoặc rejoin. Chưa có cơ chế chọn Router qua lệnh điều khiển trên GW.
@@ -43,7 +43,7 @@ ZCL dùng endpoint **1**, HA profile **0x0104**, cluster **0xFFF1**, command **0
 | 11 | 1 | Tổng số mảnh |
 | 12 | 1–40 | Dữ liệu JSON, không kèm NUL |
 
-ACK gồm 10 byte đầu của header. Mỗi report có tối đa 10 mảnh, bộ ráp có timeout **3 s**. GW ACK report mới hoặc trùng hợp lệ. Node chờ tối đa **4 s** và ghi ACK_TIMEOUT nếu hết hạn. Tầng ứng dụng gửi mỗi report một lần. Đo PDR cần tính cả tác động của phân mảnh và đối chiếu TX log với dữ liệu GW. [Mã transport](main/protocol/wsn_transport.c).
+ACK gồm 10 byte đầu của header. Mỗi report có tối đa 10 mảnh, bộ ráp có timeout **3 s**. GW ACK report mới hoặc trùng hợp lệ. Node chờ tối đa **4 s**; nếu hết hạn thì gửi lại toàn bộ report (log RETRY), tối đa `WSN_ACK_RETRIES` lần (mặc định 2), sau đó mới ghi ACK_TIMEOUT. GW ACK lại report trùng nhưng không xuất lại lên PC. Trong log ACK, `rtt_ms` tính từ lần gửi cuối, `total_ms` từ lần gửi đầu. Đo PDR cần tính cả tác động của phân mảnh và đối chiếu TX log với dữ liệu GW. [Mã transport](main/protocol/wsn_transport.c).
 
 ## Serial v1
 

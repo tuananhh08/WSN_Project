@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
+#include "driver/gpio.h"
 
 #define JOINED_BIT BIT0
 #define RX_QUEUE_DEPTH 32
@@ -77,6 +78,51 @@ bool zigbee_is_joined(void)
     return events && (xEventGroupGetBits(events) & JOINED_BIT);
 }
 
+#if WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR
+/* Runs in Zigbee context or with the Zigbee lock held. A failure is logged,
+ * never fatal: the button can always reopen the window later. */
+static void open_join_window(void)
+{
+    esp_err_t err = esp_zb_bdb_open_network(CONFIG_WSN_PERMIT_JOIN_SECONDS);
+    if (err == ESP_OK)
+        ESP_LOGI(TAG, "Join window opened for %d s", CONFIG_WSN_PERMIT_JOIN_SECONDS);
+    else
+        ESP_LOGW(TAG, "Open join window failed: %s", esp_err_to_name(err));
+}
+
+#if CONFIG_WSN_JOIN_BUTTON_GPIO >= 0
+/* Polls the active-low button; each press reopens the join window. */
+static void join_button_task(void *arg)
+{
+    (void)arg;
+    const gpio_config_t io = {
+        .pin_bit_mask = 1ULL << CONFIG_WSN_JOIN_BUTTON_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGW(TAG, "Join button GPIO%d unavailable", CONFIG_WSN_JOIN_BUTTON_GPIO);
+        vTaskDelete(NULL);
+    }
+    int previous = 1;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        int level = gpio_get_level(CONFIG_WSN_JOIN_BUTTON_GPIO);
+        if (previous == 1 && level == 0) {
+            if (zigbee_is_joined()) {
+                esp_zb_lock_acquire(portMAX_DELAY);
+                open_join_window();
+                esp_zb_lock_release();
+            } else {
+                ESP_LOGW(TAG, "Join button ignored: network not formed yet");
+            }
+        }
+        previous = level;
+    }
+}
+#endif
+#endif
+
 static void commission(uint8_t mode);
 static void retry(uint8_t mode)
 {
@@ -104,7 +150,7 @@ static void joined(void)
     ESP_LOGI(TAG, "Network ready: addr=0x%04x PAN=0x%04x channel=%u",
              esp_zb_get_short_address(), esp_zb_get_pan_id(), esp_zb_get_current_channel());
 #if WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR
-    ESP_ERROR_CHECK(esp_zb_bdb_open_network(CONFIG_WSN_PERMIT_JOIN_SECONDS));
+    open_join_window();
 #endif
 }
 
@@ -274,34 +320,52 @@ static void sensor_worker(void *arg)
     wsn_report_t report = {0};
     char json[WSN_JSON_CAPACITY];
     size_t length = 0;
-    uint8_t index = 0;
+    uint8_t index = 0, retries = 0;
     bool pending = false;
-    uint64_t started = 0, next_fragment = 0;
-    uint32_t attempted = 0, acknowledged = 0, timed_out = 0;
+    uint64_t started = 0, first_sent = 0, next_fragment = 0;
+    /* attempted counts reports (PDR denominator); retransmitted counts extra sends. */
+    uint32_t attempted = 0, acknowledged = 0, timed_out = 0, retransmitted = 0;
     rx_item_t item;
     for (;;) {
         if (xQueueReceive(rx_queue, &item, pdMS_TO_TICKS(10)) == pdTRUE && pending &&
             wsn_ack_matches(item.frame, item.length, &report)) {
             acknowledged++;
+            /* rtt_ms is measured from the last (re)transmission; total_ms from the first. */
+            uint64_t t = now_ms();
             ESP_LOGI(TAG, "ACK node=%u boot=%" PRIu32 " seq=%" PRIu32 " rtt_ms=%" PRIu64
-                     " attempted=%" PRIu32 " acked=%" PRIu32 " timeout=%" PRIu32,
-                     report.node_id, report.boot_id, report.seq_num, now_ms() - started,
-                     attempted, acknowledged, timed_out);
+                     " total_ms=%" PRIu64 " retries=%u attempted=%" PRIu32 " acked=%" PRIu32
+                     " timeout=%" PRIu32 " retransmitted=%" PRIu32,
+                     report.node_id, report.boot_id, report.seq_num, t - started, t - first_sent,
+                     retries, attempted, acknowledged, timed_out, retransmitted);
             pending = false;
         }
         uint64_t now = now_ms();
         if (pending && now - started >= WSN_ACK_TIMEOUT_MS) {
-            timed_out++;
-            ESP_LOGW(TAG, "ACK_TIMEOUT node=%u boot=%" PRIu32 " seq=%" PRIu32
-                     " attempted=%" PRIu32 " acked=%" PRIu32 " timeout=%" PRIu32,
-                     report.node_id, report.boot_id, report.seq_num, attempted, acknowledged, timed_out);
-            pending = false;
+            if (retries < CONFIG_WSN_ACK_RETRIES) {
+                /* Resend every fragment; the gateway reassembles afresh (its 3 s
+                 * reassembly timeout is shorter than the ACK timeout) and
+                 * re-acknowledges a duplicate without storing it twice. */
+                retries++;
+                retransmitted++;
+                index = 0;
+                started = next_fragment = now;
+                ESP_LOGW(TAG, "RETRY node=%u boot=%" PRIu32 " seq=%" PRIu32 " retry=%u/%d",
+                         report.node_id, report.boot_id, report.seq_num, retries, CONFIG_WSN_ACK_RETRIES);
+            } else {
+                timed_out++;
+                ESP_LOGW(TAG, "ACK_TIMEOUT node=%u boot=%" PRIu32 " seq=%" PRIu32 " retries=%u"
+                         " attempted=%" PRIu32 " acked=%" PRIu32 " timeout=%" PRIu32,
+                         report.node_id, report.boot_id, report.seq_num, retries,
+                         attempted, acknowledged, timed_out);
+                pending = false;
+            }
         }
         if (!pending && zigbee_is_joined() && xQueueReceive(tx_queue, &report, 0) == pdTRUE) {
             length = wsn_report_encode(&report, json, sizeof(json));
             if (!length) continue;
             index = 0;
-            started = next_fragment = now;
+            retries = 0;
+            started = first_sent = next_fragment = now;
             pending = true;
             attempted++;
             ESP_LOGI(TAG, "TX node=%u boot=%" PRIu32 " seq=%" PRIu32 " attempted=%" PRIu32,
@@ -399,5 +463,8 @@ esp_err_t zigbee_init(void)
 #endif
     if (result != pdPASS) return ESP_ERR_NO_MEM;
     if (xTaskCreate(diagnostics_task, "diagnostics", 4096, NULL, 2, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+#if WSN_DEVICE_ROLE == WSN_ROLE_COORDINATOR && CONFIG_WSN_JOIN_BUTTON_GPIO >= 0
+    if (xTaskCreate(join_button_task, "join_button", 3072, NULL, 2, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+#endif
     return xTaskCreate(zigbee_task, "zigbee", 8192, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

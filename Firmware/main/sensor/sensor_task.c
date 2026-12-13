@@ -4,6 +4,7 @@
 #include "zigbee_init.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -52,7 +53,9 @@ esp_err_t sensor_task_start(void)
     esp_err_t err = nvs_open("wsn", NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
     err = nvs_get_u32(handle, "boot_id", &boot_id);
-    if (err == ESP_ERR_NVS_NOT_FOUND) { boot_id = 0; err = ESP_OK; }
+    /* After erase-flash, start from a random value so (boot_id, seq_num) of the
+     * new session does not repeat keys already stored on the PC for this run. */
+    if (err == ESP_ERR_NVS_NOT_FOUND) { boot_id = esp_random(); err = ESP_OK; }
     if (err == ESP_OK) {
         if (++boot_id == 0) boot_id = 1;
         err = nvs_set_u32(handle, "boot_id", boot_id);

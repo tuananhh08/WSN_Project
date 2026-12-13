@@ -78,7 +78,7 @@ sequenceDiagram
     Note over GW: Ráp gói trong 3 s, kiểm tra schema và boot/sequence
     GW-->>R: ACK ứng dụng cho report mới hoặc trùng hợp lệ
     R-->>ED: ACK (node chờ tối đa 4 s)
-    Note over ED: Ghi log khi hết thời gian chờ ACK, không gửi lại report ở ứng dụng
+    Note over ED: Hết 4 s chưa có ACK → gửi lại cả report (mặc định tối đa 2 lần), rồi ghi ACK_TIMEOUT
     GW->>PC: Record data mới và các sự kiện status
     PC->>DB: Lưu report và trạng thái, giữ raw log riêng
     UI->>DB: Đọc run được chọn khi tải/làm mới
@@ -194,7 +194,7 @@ Sau khi đóng monitor, mở terminal Python tại `Software-Test`:
 .\.venv\Scripts\python.exe -m streamlit run dashboard.py
 ```
 
-Chạy hai lệnh trong **hai terminal** vì receiver chạy liên tục. Mạng mở join 180 s sau khi GW khởi động; chưa có lệnh Serial mở lại. Chu kỳ mặc định lấy mẫu/report/Offline là **5 s / 10 s / 35 s**. Khi đổi chu kỳ, điều chỉnh timeout firmware và Dashboard tương ứng.
+Chạy hai lệnh trong **hai terminal** vì receiver chạy liên tục. Mạng mở join 180 s sau khi GW khởi động; nhấn nút **BOOT** trên GW (GPIO9, cấu hình `WSN_JOIN_BUTTON_GPIO`) để mở lại thêm 180 s. Chu kỳ mặc định lấy mẫu/report/Offline là **5 s / 10 s / 35 s**. Khi đổi chu kỳ, điều chỉnh timeout firmware và Dashboard tương ứng.
 
 Xem [hướng dẫn triển khai và test plan](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md) để commissioning, capture log và kiểm thử từng bước.
 
@@ -214,7 +214,7 @@ Test contract biên dịch encoder C bằng **GCC host**. Đặt `CJSON_DIR` the
 
 **Giới hạn cần ghi trong báo cáo:**
 
-- JSON chia mảnh 40 byte payload/mảnh; PDR chịu ảnh hưởng phân mảnh, timeout và tầng truyền. Không tự động retry report ở ứng dụng.
+- JSON chia mảnh 40 byte payload/mảnh; PDR chịu ảnh hưởng phân mảnh, timeout và tầng truyền. Node gửi lại report tối đa `WSN_ACK_RETRIES` lần (mặc định 2) khi hết ACK; GW chống trùng nên chỉ lưu một lần.
 - Tỷ lệ nhận theo khoảng sequence trên Dashboard là **ước lượng**, bỏ sót mất gói ở đầu/cuối cửa sổ. PDR thực nghiệm cần TX log và cửa sổ đo thống nhất.
 - Chọn parent không khóa tuyến mesh; mất Router/rejoin cần đo độc lập. Không suy hop từ depth hoặc ID node.
 - End Device hiện luôn thức. Chưa có đo dòng hoặc cam kết thời lượng pin 18650.

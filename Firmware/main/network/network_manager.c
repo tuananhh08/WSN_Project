@@ -13,7 +13,11 @@ wsn_rx_result_t network_manager_update(wsn_network_t *net, const wsn_report_t *r
     if (became_online) *became_online = false;
     if (!net || !wsn_report_valid(r)) return WSN_RX_INVALID;
     wsn_node_t *node = &net->nodes[r->node_id - 1];
-    if (node->seen && r->boot_id != node->boot_id && !newer(r->boot_id, node->boot_id)) {
+    /* An older boot_id is stale only while the node is still online. Once the
+     * node has timed out, accept any boot_id: erase-flash resets the NVS boot
+     * counter, and the gateway must not reject that node until it reboots. */
+    if (node->seen && node->online && r->boot_id != node->boot_id &&
+        !newer(r->boot_id, node->boot_id)) {
         node->stale_count++;
         return WSN_RX_STALE;
     }

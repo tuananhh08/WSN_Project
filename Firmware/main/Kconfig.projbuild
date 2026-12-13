@@ -27,6 +27,22 @@ menu "WSN Zigbee Configuration"
         int "Join window on coordinator boot (seconds)"
         range 0 254
         default 180
+    config WSN_JOIN_BUTTON_GPIO
+        int "GPIO of the button that reopens the join window (-1 = none)"
+        depends on DEVICE_ROLE_COORDINATOR
+        range -1 30
+        default 9
+        help
+            Active-low button on the coordinator. Pressing it reopens the join
+            window for WSN_PERMIT_JOIN_SECONDS. GPIO9 is the BOOT button on
+            ESP32-C6-DevKitC-1; it is only read after boot has finished.
+    config WSN_ACK_RETRIES
+        int "Report retransmissions after an ACK timeout"
+        range 0 5
+        default 2
+        help
+            The gateway deduplicates by node/boot/sequence, so a retransmitted
+            report is stored once and only re-acknowledged.
     config WSN_EXT_PAN_ID_HIGH
         hex "Extended PAN ID: upper 32 bits (same on all nodes)"
         default 0x57534e54

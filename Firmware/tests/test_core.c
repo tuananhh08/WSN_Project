@@ -121,6 +121,13 @@ static void test_network(void)
     assert(network_manager_update(&net, &r, 36002, &online) == WSN_RX_NEW);
     r.seq_num = 0;
     assert(network_manager_update(&net, &r, 36003, &online) == WSN_RX_STALE);
+    /* erase-flash resets the boot counter: once the node is offline, a lower
+     * boot_id starts a new session instead of staying stale forever. */
+    assert(network_manager_expire(&net, 36002 + 35000, 35000) == 1);
+    r.boot_id = 1; r.seq_num = 0;
+    assert(network_manager_update(&net, &r, 72000, &online) == WSN_RX_NEW && online);
+    assert(net.nodes[0].boot_id == 1);
+    assert(network_manager_update(&net, &r, 72001, &online) == WSN_RX_DUPLICATE);
     /* Sequence wrap and boot counter wrap use serial arithmetic. */
     net = (wsn_network_t){0};
     r.seq_num = UINT32_MAX; r.boot_id = UINT32_MAX;
