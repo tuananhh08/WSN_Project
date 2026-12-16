@@ -5,6 +5,12 @@ import math
 UINT32_MAX = (1 << 32) - 1
 UINT64_MAX = (1 << 64) - 1
 DATA_FIELDS = set("v node_id boot_id seq_num timestamp temperature status hop_count source_id destination_id type online source_addr received_ms rssi lqi rx_unique rx_duplicate rx_stale".split())
+# GW firmware since 14/12/2026 appends its path estimate; older GWs omit both.
+PATH_FIELDS = {"route_hops", "relay_addr"}
+# GW firmware since 15/12/2026 forwards node-side telemetry (radio JSON v2):
+# null for a v1 node. Measured by the source: next hop, its RSSI/LQI, RTT of the
+# previous acknowledged report, cumulative retransmissions and ACK failures.
+NODE_FIELDS = {"period_ms", "parent", "p_rssi", "p_lqi", "rtt_ms", "retx", "ack_fail"}
 STATUS_FIELDS = {"type", "node_id", "online", "received_ms"}
 
 
@@ -48,8 +54,11 @@ def validate(obj, schema="firmware-v1"):
     kind = obj.get("type")
     if kind not in ("data", "status"):
         raise ValueError("type must be data or status")
-    expected = DATA_FIELDS if kind == "data" else STATUS_FIELDS
-    if set(obj) != expected:
+    if kind == "data":
+        valid_sets = (DATA_FIELDS, DATA_FIELDS | PATH_FIELDS, DATA_FIELDS | PATH_FIELDS | NODE_FIELDS)
+    else:
+        valid_sets = (STATUS_FIELDS,)
+    if set(obj) not in valid_sets:
         raise ValueError("Unexpected/missing Serial v1 fields")
     node = integer(obj["node_id"], "node_id", 1, 4)
     if type(obj["online"]) is not bool:
@@ -59,7 +68,7 @@ def validate(obj, schema="firmware-v1"):
               "input_schema": schema}
     if kind == "status":
         return result
-    integer(obj["v"], "v", 1, 1)
+    version = integer(obj["v"], "v", 1, 2)
     integer(obj["source_id"], "source_id", node, node)
     integer(obj["destination_id"], "destination_id", 0, 0)
     if not obj["online"] or obj["hop_count"] is not None:
@@ -74,13 +83,35 @@ def validate(obj, schema="firmware-v1"):
         integer(rssi, "rssi", -128, 127)
     if lqi is not None:
         integer(lqi, "lqi", 0, 255)
-    result.update(v=1, boot_id=str(integer(obj["boot_id"], "boot_id", 1)),
+    hops, relay = obj.get("route_hops"), obj.get("relay_addr")
+    if hops is not None:
+        integer(hops, "route_hops", 1, 255)
+    if relay is not None:
+        integer(relay, "relay_addr", 0, 0xFFF7)
+    if hops == 1 and relay not in (None, 0):
+        raise ValueError("route_hops=1 requires relay_addr=0 (direct to GW)")
+    result.update(boot_id=str(integer(obj["boot_id"], "boot_id", 1)),
                   seq=integer(obj["seq_num"], "seq_num"), temp_c=temp,
                   node_uptime_ms=integer(obj["timestamp"], "timestamp", 0, (1 << 53) - 1),
-                  status=status, route_hops=None, relay_id=None, rtt_ms=None,
+                  status=status, route_hops=hops, relay_addr=relay, relay_id=None,
                   source_id=node, destination_id=0,
                   source_addr=integer(obj["source_addr"], "source_addr", 0, 0xFFF7),
                   rssi=rssi, lqi=lqi)
+    tele = {key: obj.get(key) for key in NODE_FIELDS}
+    if version == 1 and any(value is not None for value in tele.values()):
+        raise ValueError("v1 radio report carries no node telemetry")
+    if version == 2 and not NODE_FIELDS <= set(obj):
+        raise ValueError("v2 radio report requires node telemetry fields")
+    if version == 2:
+        integer(tele["period_ms"], "period_ms", 1000, 3600000)
+        integer(tele["retx"], "retx")
+        integer(tele["ack_fail"], "ack_fail")
+    for key, low, high in (("parent", 0, 0xFFF7), ("p_rssi", -128, 127), ("p_lqi", 0, 255), ("rtt_ms", 0, UINT32_MAX)):
+        if tele[key] is not None:
+            integer(tele[key], key, low, high)
+    result.update(period_ms=tele["period_ms"], parent_addr=tele["parent"], parent_id=None,
+                  parent_rssi=tele["p_rssi"], parent_lqi=tele["p_lqi"], rtt_ms=tele["rtt_ms"],
+                  tx_retx=tele["retx"], ack_fail=tele["ack_fail"], v=version)
     for key in ("rx_unique", "rx_duplicate", "rx_stale"):
         # SQLite INTEGER is signed 64-bit; decimal TEXT preserves uint64.
         result[key] = str(integer(obj[key], key, 0, UINT64_MAX))

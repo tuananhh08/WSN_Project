@@ -1,6 +1,8 @@
 """Pure presentation logic, testable without a browser or radio."""
 from datetime import datetime
 
+import pandas as pd
+
 NODE_ROLES = {
     "N1": "Router (Phòng 101)", "N2": "Router (Phòng 102)",
     "N3": "End Device (Phòng 201)", "N4": "End Device (Phòng 202)",
@@ -37,3 +39,16 @@ def sequence_span(sequences):
     gaps.append(values[0] + 2**32 - values[-1])
     distance = 2**32 - max(gaps)
     return distance + 1 if distance < 2**31 else None
+
+
+def time_series(view, field):
+    """Long-format rows (received_at, node_id, field) for one line per node.
+
+    Real reports reach the gateway at different instants, so a wide table
+    indexed by time has one value per row and NaN for every other node; a line
+    chart then breaks at each NaN and draws nothing. Long format lets each node's
+    line connect its own points regardless of the other nodes' timestamps.
+    """
+    rows = view.loc[view[field].notna(), ["received_at", "node_id", field]].copy()
+    rows["received_at"] = pd.to_datetime(rows["received_at"], utc=True, format="ISO8601")
+    return rows.sort_values(["node_id", "received_at"]).reset_index(drop=True)

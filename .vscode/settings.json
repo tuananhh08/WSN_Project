@@ -1,4 +1,4 @@
 {
-    "cmake.sourceDirectory": "D:/Downloads/WSN_Project-main/Firmware",
+    "cmake.sourceDirectory": "D:/PROJECT_SUM/WSN_Project/Firmware",
     "idf.currentSetup": "C:/Espressif/frameworks/esp-idf-v5.4.5/"
 }

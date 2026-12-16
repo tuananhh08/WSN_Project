@@ -15,8 +15,9 @@ static uint64_t now_ms(void) { return (uint64_t)esp_timer_get_time() / 1000; }
 static void sensor_task(void *arg)
 {
     (void)arg;
-    wsn_report_t latest = {.node_id = CONFIG_WSN_NODE_ID, .boot_id = boot_id,
-                           .status = WSN_STATUS_SENSOR_ERROR};
+    /* Link/ACK fields are filled by the transport just before sending. */
+    wsn_report_t latest = {.version = WSN_JSON_V2, .node_id = CONFIG_WSN_NODE_ID, .boot_id = boot_id,
+                           .status = WSN_STATUS_SENSOR_ERROR, .period_ms = CONFIG_WSN_REPORT_INTERVAL_MS};
     bool ready = false;
     uint64_t next_sample = 0, next_report = now_ms() + CONFIG_WSN_REPORT_INTERVAL_MS;
     for (;;) {
@@ -40,10 +41,17 @@ static void sensor_task(void *arg)
         }
         if (now >= next_report) {
             /* No sequence increment while disconnected or queue occupied. */
-            if (zigbee_send_sensor_data(&latest) == ESP_OK) latest.seq_num++;
+            esp_err_t sent = zigbee_send_sensor_data(&latest);
+            if (sent == ESP_OK) latest.seq_num++;
+            else ESP_LOGW("SENSOR", "SKIP report: %s (previous report still pending or not joined)",
+                          esp_err_to_name(sent));
             next_report = now + CONFIG_WSN_REPORT_INTERVAL_MS;
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        /* Block until the next deadline instead of polling, so a sleepy End
+         * Device can stay in light sleep between samples. */
+        uint64_t next = next_sample < next_report ? next_sample : next_report;
+        uint64_t after = now_ms();
+        vTaskDelay(pdMS_TO_TICKS(next > after ? next - after : 1) + 1);
     }
 }
 

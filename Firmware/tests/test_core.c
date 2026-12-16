@@ -8,8 +8,8 @@
 
 static wsn_report_t sample(void)
 {
-    return (wsn_report_t){.node_id = 1, .boot_id = 1, .seq_num = 0,
-        .timestamp = 5000, .temperature = 2550, .status = WSN_STATUS_OK};
+    return (wsn_report_t){.version = WSN_JSON_V2, .node_id = 1, .boot_id = 1, .seq_num = 0,
+        .timestamp = 5000, .temperature = 2550, .status = WSN_STATUS_OK, .period_ms = 10000};
 }
 static void test_json(void)
 {
@@ -42,7 +42,7 @@ static void test_json(void)
     n = wsn_report_encode(&a, json, sizeof(json));
     char bad[WSN_JSON_CAPACITY];
     strcpy(bad, json);
-    strstr(bad, "\"v\":1")[4] = '2';
+    strstr(bad, "\"v\":2")[4] = '1'; /* v1 marker on a 17-field object */
     assert(!wsn_report_decode(bad, n, &b));
     strcpy(bad, json);
     strstr(bad, "\"source_id\":1")[12] = '2';
@@ -52,6 +52,49 @@ static void test_json(void)
     assert(!wsn_report_decode("{\"v\":{}}", 8, &b));
     assert(!wsn_report_decode(NULL, 5, &b));
     puts("PASS JSON: boundaries, errors, truncation, extra bytes, duplicate keys");
+}
+
+static void test_json_v2_telemetry(void)
+{
+    char json[WSN_JSON_CAPACITY];
+    wsn_report_t a = sample(), b;
+    /* Unknown telemetry is null and decodes back to unknown. */
+    size_t n = wsn_report_encode(&a, json, sizeof(json));
+    assert(strstr(json, "\"parent\":null,\"p_rssi\":null,\"p_lqi\":null,\"rtt_ms\":null"));
+    assert(wsn_report_decode(json, n, &b) && b.version == WSN_JSON_V2 && !b.has_parent &&
+           !b.has_parent_rssi && !b.has_parent_lqi && !b.has_rtt && b.period_ms == 10000);
+    /* Extreme known values, parent 0 = gateway, negative RSSI. */
+    a.has_parent = true; a.parent = 0;
+    a.has_parent_rssi = true; a.parent_rssi = -128;
+    a.has_parent_lqi = true; a.parent_lqi = 255;
+    a.has_rtt = true; a.rtt_ms = UINT32_MAX;
+    a.retx = UINT32_MAX; a.ack_fail = 7; a.period_ms = WSN_PERIOD_MAX_MS;
+    a.boot_id = a.seq_num = UINT32_MAX; a.timestamp = UINT64_C(9007199254740991);
+    a.temperature = -4000;
+    n = wsn_report_encode(&a, json, sizeof(json));
+    assert(n && n < WSN_JSON_CAPACITY && (n + WSN_FRAGMENT_BYTES - 1) / WSN_FRAGMENT_BYTES <= WSN_MAX_FRAGMENTS);
+    assert(wsn_report_decode(json, n, &b));
+    assert(b.has_parent && b.parent == 0 && b.parent_rssi == -128 && b.parent_lqi == 255 &&
+           b.rtt_ms == UINT32_MAX && b.retx == UINT32_MAX && b.ack_fail == 7 &&
+           b.period_ms == WSN_PERIOD_MAX_MS);
+    /* Out-of-range telemetry and periods are rejected on both sides. */
+    char bad[WSN_JSON_CAPACITY];
+    strcpy(bad, json);
+    memcpy(strstr(bad, "\"p_lqi\":255"), "\"p_lqi\":256", 11);
+    assert(!wsn_report_decode(bad, n, &b));
+    a.period_ms = WSN_PERIOD_MIN_MS - 1;
+    assert(!wsn_report_encode(&a, json, sizeof(json)));
+    a.period_ms = 10000; a.has_parent = true; a.parent = 0xFFFF;
+    assert(!wsn_report_encode(&a, json, sizeof(json)));
+    /* v1 (older node firmware) still decodes; telemetry stays unknown. */
+    wsn_report_t old = sample();
+    old.version = WSN_JSON_V1;
+    n = wsn_report_encode(&old, json, sizeof(json));
+    assert(n && !strstr(json, "period_ms") && strstr(json, "\"v\":1"));
+    assert(wsn_report_decode(json, n, &b) && b.version == WSN_JSON_V1 && !b.has_rtt && !b.period_ms);
+    old.version = 0;
+    assert(!wsn_report_encode(&old, json, sizeof(json)));
+    puts("PASS JSON v2: null telemetry, extremes, ranges, v1 compatibility");
 }
 
 static void test_transport(void)
@@ -140,6 +183,16 @@ static void test_network(void)
     assert(network_manager_update(&net, &r, 4, &online) == WSN_RX_NEW);
     r.node_id = 5;
     assert(network_manager_update(&net, &r, 5, &online) == WSN_RX_INVALID);
+    /* A node announcing a 60 s period is not declared offline after 35 s. */
+    net = (wsn_network_t){0};
+    r = sample(); r.period_ms = 60000;
+    assert(network_manager_update(&net, &r, 0, &online) == WSN_RX_NEW);
+    assert(network_manager_timeout(&net.nodes[0], 35000) == 185000);
+    assert(!network_manager_expire(&net, 184999, 35000));
+    assert(network_manager_expire(&net, 185000, 35000) == 1);
+    r.period_ms = 10000; r.seq_num = 1;
+    assert(network_manager_update(&net, &r, 190000, &online) == WSN_RX_NEW && online);
+    assert(network_manager_timeout(&net.nodes[0], 35000) == 35000);
     puts("PASS network: dedup window, reordered packets, reboot, wrap, offline edge");
 }
 
@@ -179,7 +232,7 @@ static void test_malformed_frames(void)
 }
 int main(void)
 {
-    test_json(); test_transport(); test_network(); test_sensor(); test_malformed_frames();
+    test_json(); test_json_v2_telemetry(); test_transport(); test_network(); test_sensor(); test_malformed_frames();
     puts("All host tests passed.");
     return 0;
 }

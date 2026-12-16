@@ -13,6 +13,7 @@ typedef struct {
     uint64_t received_ms;
     wsn_report_t report;
     wsn_node_t counters;
+    wsn_link_t link;
 } serial_item_t;
 static QueueHandle_t queue;
 static TaskHandle_t serial_task_handle;
@@ -40,12 +41,24 @@ static void serial_task(void *arg)
             size_t n = wsn_report_encode(&item.report, json, sizeof(json));
             if (!n) continue;
             json[n - 1] = 0; /* Extend the validated object with gateway metadata. */
+            /* A v1 node (older firmware) has no node-side telemetry: same Serial
+             * keys for every report, unknown values as null. */
+            const char *v1_fill = item.report.version == WSN_JSON_V1 ?
+                ",\"period_ms\":null,\"parent\":null,\"p_rssi\":null,\"p_lqi\":null"
+                ",\"rtt_ms\":null,\"retx\":null,\"ack_fail\":null" : "";
+            /* Unknown observations stay JSON null; never print a placeholder number. */
+            char rssi[12] = "null", lqi[12] = "null", hops[12] = "null", relay[12] = "null";
+            if (item.link.has_rssi) snprintf(rssi, sizeof(rssi), "%d", item.link.rssi);
+            if (item.link.lqi >= 0) snprintf(lqi, sizeof(lqi), "%d", item.link.lqi);
+            if (item.link.hops > 0) snprintf(hops, sizeof(hops), "%u", item.link.hops);
+            if (item.link.relay >= 0) snprintf(relay, sizeof(relay), "%" PRId32, item.link.relay);
             int written = snprintf(line, sizeof(line),
-                "%s,\"type\":\"data\",\"online\":true,\"source_addr\":%u,"
-                "\"received_ms\":%" PRIu64 ",\"rssi\":null,\"lqi\":null,"
-                "\"rx_unique\":%" PRIu64 ",\"rx_duplicate\":%" PRIu64 ",\"rx_stale\":%" PRIu64 "}",
-                json, item.source_addr, item.received_ms, item.counters.unique_count,
-                item.counters.duplicate_count, item.counters.stale_count);
+                "%s%s,\"type\":\"data\",\"online\":true,\"source_addr\":%u,"
+                "\"received_ms\":%" PRIu64 ",\"rssi\":%s,\"lqi\":%s,"
+                "\"rx_unique\":%" PRIu64 ",\"rx_duplicate\":%" PRIu64 ",\"rx_stale\":%" PRIu64
+                ",\"route_hops\":%s,\"relay_addr\":%s}",
+                json, v1_fill, item.source_addr, item.received_ms, rssi, lqi, item.counters.unique_count,
+                item.counters.duplicate_count, item.counters.stale_count, hops, relay);
             if (written < 0 || written >= (int)sizeof(line)) continue;
         }
         /* One stdout lock covers the entire record and newline. */
@@ -60,17 +73,20 @@ esp_err_t gateway_serial_init(void)
 {
     queue = xQueueCreate(16, sizeof(serial_item_t));
     if (!queue) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(serial_task, "serial", 4096, NULL, 3, &serial_task_handle) != pdPASS) {
+    /* 6144: line[768] + json[384] + snprintf/stdio frames left only ~1.1 KB
+     * free with 4096 on hardware (WSN_STACK log). */
+    if (xTaskCreate(serial_task, "serial", 6144, NULL, 3, &serial_task_handle) != pdPASS) {
         vQueueDelete(queue); queue = NULL;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
 }
 esp_err_t gateway_serial_send_data(const wsn_report_t *r, uint16_t source,
-                                    uint64_t now, const wsn_node_t *node)
+                                    uint64_t now, const wsn_node_t *node, const wsn_link_t *link)
 {
-    if (!queue || !r || !node) return ESP_ERR_INVALID_ARG;
-    serial_item_t item = {.report = *r, .source_addr = source, .received_ms = now, .counters = *node};
+    if (!queue || !r || !node || !link) return ESP_ERR_INVALID_ARG;
+    serial_item_t item = {.report = *r, .source_addr = source, .received_ms = now,
+                          .counters = *node, .link = *link};
     return xQueueSend(queue, &item, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
 }
 esp_err_t gateway_serial_send_status(uint8_t id, bool online, uint64_t now)
