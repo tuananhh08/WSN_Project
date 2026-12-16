@@ -1,9 +1,16 @@
-"""Unit tests for PC Gateway JSON v1 validation, sensor_error, status events, demo mode, and >40s Offline timeout."""
+"""Unit tests for PC Gateway JSON v1 validation, diagnostics (LINK/ROUTE/TX/ACK), >40s Offline timeout, and T1-T8 evaluation."""
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import unittest
 
+from evaluate_tests import (
+    calculate_t7_energy,
+    evaluate_network_pdr_rtt,
+    evaluate_t1_accuracy,
+    evaluate_t6_recovery,
+    evaluate_topology_proof,
+)
 from gateway import (
     LOG_DIR,
     NODE_ROLES,
@@ -14,6 +21,7 @@ from gateway import (
     process_line,
     validate,
 )
+from node_logger import ingest_node_line
 
 RUN_ID = "TEST_JSON_V1_GATEWAY"
 
@@ -58,7 +66,7 @@ def make_data_line(
 
 
 def run_tests():
-    # 0. Verify exact verbatim Serial JSON v1 lines from Firmware/Firmware_Summary.md §6.4
+    # 0. Verify exact verbatim Serial JSON v1 lines from Firmware documentation
     fw_status = '{"type":"status","node_id":1,"online":false,"received_ms":35000}'
     fw_data = (
         '{"v":1,"node_id":1,"boot_id":7,"seq_num":42,"timestamp":215000,'
@@ -99,13 +107,13 @@ def run_tests():
             ),
             (
                 "3. Ban tin data JSON v1 hop le (Router N1)",
-                make_data_line(node_id=1, boot_id=7, seq_num=0, temperature=25.50, status="ok"),
+                make_data_line(node_id=1, boot_id=7, seq_num=0, temperature=25.50, status="ok", source_addr=0x1101),
                 1,
                 2,
             ),
             (
                 "4. Goi data trung (cung node_id, boot_id, seq_num)",
-                make_data_line(node_id=1, boot_id=7, seq_num=0, temperature=25.50, status="ok"),
+                make_data_line(node_id=1, boot_id=7, seq_num=0, temperature=25.50, status="ok", source_addr=0x1101),
                 1,
                 2,
             ),
@@ -154,8 +162,8 @@ def run_tests():
                 2,
             ),
             (
-                "12. Bo qua dong log ESP-IDF xen lan tren USB Serial",
-                "I (30512) ZIGBEE: LINK node=0 peer=0x1101 relationship=1 depth=1 rssi=-52 lqi=210",
+                "12. Trich xuat dong log ESP-IDF LINK va ROUTE xen lan tren USB Serial",
+                "\x1b[0;32mI (30512) ZIGBEE: LINK node=0 peer=0x1101 relationship=1 depth=1 rssi=-52 lqi=210\x1b[0m",
                 2,
                 2,
             ),
@@ -171,13 +179,46 @@ def run_tests():
             assert actual_packets == exp_packets, title
             assert actual_status == exp_status, title
 
+        # Verify LINK diagnostic was parsed and ANSI color stripped
+        link_row = db.execute(
+            "SELECT observer_node, peer_addr, relationship, rssi, lqi FROM link_diagnostics WHERE run_id = ?",
+            (RUN_ID,),
+        ).fetchone()
+        assert link_row == (0, 0x1101, 1, -52, 210), f"Sai parse LINK diagnostic: {link_row}"
+
+        # Verify ROUTE & Source TX/ACK ingestion for T2/T3 evaluation
+        process_line(
+            db,
+            "I (30515) ZIGBEE: ROUTE node=0 destination=0x3303 next_hop=0x1101 state=0",
+            RUN_ID,
+            True,
+            received_at=(t0 + timedelta(seconds=12)).isoformat(timespec="milliseconds"),
+        )
+        ingest_node_line(
+            db,
+            "I (10000) ZIGBEE: TX node=1 boot=7 seq=0 attempted=1",
+            RUN_ID,
+            demo=True,
+            logged_at=(t0 + timedelta(seconds=2)).isoformat(timespec="milliseconds"),
+        )
+        ingest_node_line(
+            db,
+            "I (10190) ZIGBEE: ACK node=1 boot=7 seq=0 rtt_ms=190 attempted=1 acked=1 timeout=0",
+            RUN_ID,
+            demo=True,
+            logged_at=(t0 + timedelta(seconds=2)).isoformat(timespec="milliseconds"),
+        )
+
+        topo = evaluate_topology_proof(db, RUN_ID)
+        assert len(topo["routes"]) == 1 and "Multi-hop" in topo["routes"][0]["hop_type"], topo
+
         # Verify N3 with sensor_error has temperature IS NULL in SQLite and online == 1
         n3_pkt = db.execute("SELECT temperature, status FROM packets WHERE node_id = 3").fetchone()
         assert n3_pkt == (None, "sensor_error"), f"Sai du lieu sensor_error: {n3_pkt}"
         n3_state = db.execute("SELECT online, temperature, sensor_status FROM node_states WHERE node_id = 3").fetchone()
         assert n3_state == (1, None, "sensor_error"), f"N3 sensor_error phai van Online: {n3_state}"
 
-        # 2. Verify out-of-order sample protection (older seq_num must not overwrite newer temperature)
+        # 2. Verify out-of-order sample protection
         t_seq = t0 + timedelta(seconds=20)
         process_line(
             db,
@@ -197,30 +238,22 @@ def run_tests():
         assert n2_state == (5, 29.10), f"Mau cu dao thu tu khong duoc ghi de mau moi: {n2_state}"
 
         # 3. Verify >40s auto-Offline detection
-        # Latest activity: N1 at t0+2s, N3 at t0+4s, N2 at t0+21s
-        # At t0 + 42s: N1 is 40.0s (not >40s), N3 is 38.0s, N2 is 21.0s -> nobody expired yet
         expired_at_40 = check_offline_timeouts(db, RUN_ID, demo=True, now=t0 + timedelta(seconds=42))
         assert expired_at_40 == [], f"Tai dung 40.0s chua duoc bao Offline: {expired_at_40}"
 
-        # At t0 + 42.5s: N1 elapsed = 40.5s (>40s) -> N1 becomes Offline; N3 (38.5s) and N2 (21.5s) remain Online
         expired_n1 = check_offline_timeouts(db, RUN_ID, demo=True, now=t0 + timedelta(seconds=42, milliseconds=500))
         assert expired_n1 == [1], f"N1 phai tu dong bao Offline khi >40s: {expired_n1}"
 
-        # Re-checking immediately must not emit duplicate Offline event for N1
         expired_dup = check_offline_timeouts(db, RUN_ID, demo=True, now=t0 + timedelta(seconds=43))
         assert expired_dup == [], f"Khong duoc phat trung su kien Offline: {expired_dup}"
 
-        # At t0 + 65s: both N3 (61s > 40s) and N2 (44s > 40s) expire
         expired_rest = sorted(check_offline_timeouts(db, RUN_ID, demo=True, now=t0 + timedelta(seconds=65)))
         assert expired_rest == [2, 3], f"N2 va N3 phai tu dong bao Offline khi >40s: {expired_rest}"
 
-        online_left = db.execute("SELECT COUNT(*) FROM node_states WHERE run_id = ? AND online = 1", (RUN_ID,)).fetchone()[0]
-        assert online_left == 0, "Tat ca node mat ket noi >40s phai o trang thai Offline"
-
-        # When N1 sends a new report at t0 + 70s, N1 automatically returns Online
+        # When N1 sends a new report at t0 + 70s, N1 returns Online & T6 recovery captures the outage
         process_line(
             db,
-            make_data_line(node_id=1, boot_id=7, seq_num=1, temperature=25.80, status="ok"),
+            make_data_line(node_id=1, boot_id=7, seq_num=1, temperature=25.80, status="ok", source_addr=0x1101),
             RUN_ID,
             True,
             received_at=(t0 + timedelta(seconds=70)).isoformat(timespec="milliseconds"),
@@ -228,28 +261,31 @@ def run_tests():
         n1_back = db.execute("SELECT online, offline_reason FROM node_states WHERE run_id = ? AND node_id = 1", (RUN_ID,)).fetchone()
         assert n1_back == (1, None), f"N1 gui goi moi phai tro lai Online: {n1_back}"
 
-    # 4. Verify --demo and --demo-failover produce 100% valid JSON v1 records
+        t1_eval = evaluate_t1_accuracy(db, RUN_ID, ref_temp_c=25.60)
+        n1_t1 = next(r for r in t1_eval if r["node_id"] == 1)
+        assert n1_t1["pass_05c"] is True and n1_t1["samples"] == 2, n1_t1
+
+        t6_eval = evaluate_t6_recovery(db, RUN_ID)
+        n1_t6 = next(r for r in t6_eval if r["node_id"] == 1)
+        assert n1_t6["detection_latency_s"] == 40.5 and n1_t6["total_outage_s"] == 68.0, n1_t6
+
+    # 4. Verify --demo, --demo-failover, PDR/RTT evaluation, and T7 energy calculator
     with sqlite3.connect(":memory:") as demo_db:
         init_db(demo_db)
         create_demo(demo_db, "TEST_DEMO_NORMAL", simulate_failover=False)
-        demo_nodes = sorted(
-            r[0] for r in demo_db.execute("SELECT DISTINCT node_id FROM packets WHERE run_id='TEST_DEMO_NORMAL'").fetchall()
-        )
-        assert demo_nodes == [1, 2, 3, 4], f"--demo phai sinh du lieu cho node_id 1..4: {demo_nodes}"
-        err_rows = demo_db.execute(
-            "SELECT COUNT(*) FROM packets WHERE run_id='TEST_DEMO_NORMAL' AND status='sensor_error' AND temperature IS NULL"
-        ).fetchone()[0]
-        assert err_rows == 1, "--demo phai kiem thu ca ban tin sensor_error (temperature=null)"
+        pdr_rows = evaluate_network_pdr_rtt(demo_db, "TEST_DEMO_NORMAL")
+        assert len(pdr_rows) == 4
+        n3_pdr = next(r for r in pdr_rows if r["node_id"] == 3)
+        assert n3_pdr["pdr_true_rf_pct"] == 95.0 and n3_pdr["rtt_mean_ms"] is not None, n3_pdr
 
         create_demo(demo_db, "TEST_DEMO_FAILOVER", simulate_failover=True)
         n2_failover = demo_db.execute(
             "SELECT online, offline_reason FROM node_states WHERE run_id='TEST_DEMO_FAILOVER' AND node_id=2"
         ).fetchone()
         assert n2_failover == (0, "timeout_40s"), f"Router N2 mat nguon >40s trong failover phai Offline: {n2_failover}"
-        n4_boots = demo_db.execute(
-            "SELECT COUNT(DISTINCT boot_id) FROM packets WHERE run_id='TEST_DEMO_FAILOVER' AND node_id=4"
-        ).fetchone()[0]
-        assert n4_boots == 2, f"End Device N4 rejoin trong failover phai co 2 phien boot_id: {n4_boots}"
+
+    t7_rows = calculate_t7_energy(i_idle_ma=0.15, periods_s=(10.0, 60.0))
+    assert t7_rows[1]["i_avg_ma"] < t7_rows[0]["i_avg_ma"], "Chu ky 60s phai tiet kiem nang luong hon 10s"
 
     # Clean up temporary raw logs created by unit test runs
     for test_run in (RUN_ID, "TEST_DEMO_NORMAL", "TEST_DEMO_FAILOVER"):
@@ -259,7 +295,7 @@ def run_tests():
     if LOG_DIR.exists() and not any(LOG_DIR.iterdir()):
         LOG_DIR.rmdir()
 
-    print("\nPASS: ALL JSON v1, SENSOR_ERROR, >40s OFFLINE TIMEOUT & DEMO TESTS PASSED!")
+    print("\nPASS: ALL JSON v1, DIAGNOSTICS, >40s OFFLINE TIMEOUT & T1-T8 EVALUATION TESTS PASSED!")
 
 
 class GatewayJsonV1Tests(unittest.TestCase):

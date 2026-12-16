@@ -1,7 +1,8 @@
-"""EE4552 - PC Gateway receiver for ESP32-C6 Zigbee Coordinator (JSON v1 over USB Serial)."""
+"""EE4552 - PC Gateway receiver for ESP32-C6 Zigbee Coordinator (JSON v1 + LINK/ROUTE diagnostics)."""
 import argparse
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,12 +13,20 @@ LOG_DIR = ROOT / "logs"
 
 PROTOCOL_VERSION = 1
 NODE_IDS = (1, 2, 3, 4)
-NODE_LABELS = {1: "N1", 2: "N2", 3: "N3", 4: "N4"}
+NODE_LABELS = {0: "GW", 1: "N1", 2: "N2", 3: "N3", 4: "N4"}
 NODE_ROLES = {
     1: "Router",
     2: "Router",
     3: "End Device",
     4: "End Device",
+}
+ZIGBEE_RELATIONSHIPS = {
+    0: "Parent",
+    1: "Child",
+    2: "Sibling",
+    3: "None/Unknown",
+    4: "Previous Child",
+    5: "Unauthenticated Child",
 }
 OFFLINE_TIMEOUT_S = 40.0
 
@@ -25,6 +34,33 @@ UINT16_MAX = 0xFFFF
 UINT32_MAX = 0xFFFFFFFF
 UINT64_MAX = 0xFFFFFFFFFFFFFFFF
 MAX_SAFE_TIMESTAMP_MS = 9007199254740991
+
+ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+LINK_LOG_RE = re.compile(
+    r"ZIGBEE:\s+LINK\s+node=(\d+)\s+peer=0x([0-9a-fA-F]+)\s+relationship=(\d+)\s+depth=(\d+)\s+rssi=(-?\d+)\s+lqi=(\d+)"
+)
+ROUTE_LOG_RE = re.compile(
+    r"ZIGBEE:\s+ROUTE\s+node=(\d+)\s+destination=0x([0-9a-fA-F]+)\s+next_hop=0x([0-9a-fA-F]+)\s+state=(\d+)"
+)
+TX_LOG_RE = re.compile(
+    r"ZIGBEE:\s+TX\s+node=(\d+)\s+boot=(\d+)\s+seq=(\d+)\s+attempted=(\d+)"
+)
+ACK_LOG_RE = re.compile(
+    r"ZIGBEE:\s+ACK\s+node=(\d+)\s+boot=(\d+)\s+seq=(\d+)\s+rtt_ms=(\d+)\s+attempted=(\d+)\s+acked=(\d+)\s+timeout=(\d+)"
+)
+ACK_TIMEOUT_LOG_RE = re.compile(
+    r"ZIGBEE:\s+ACK_TIMEOUT\s+node=(\d+)\s+boot=(\d+)\s+seq=(\d+)\s+attempted=(\d+)\s+acked=(\d+)\s+timeout=(\d+)"
+)
+NET_READY_RE = re.compile(
+    r"ZIGBEE:\s+Network ready:\s+addr=0x([0-9a-fA-F]+)\s+PAN=0x([0-9a-fA-F]+)\s+channel=(\d+)"
+)
+SERIAL_DROP_RE = re.compile(
+    r"Serial queue full;\s+(data|offline event)\s+lost.*?node=(\d+)"
+)
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_ESCAPE_RE.sub("", text)
 
 
 def _u32_newer(a: int, b: int) -> bool:
@@ -122,6 +158,52 @@ def init_db(db: sqlite3.Connection):
             offline_reason TEXT,
             demo INTEGER NOT NULL,
             PRIMARY KEY (run_id, node_id)
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS link_diagnostics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            received_at TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            observer_node INTEGER NOT NULL,
+            peer_addr INTEGER NOT NULL,
+            relationship INTEGER NOT NULL,
+            depth INTEGER NOT NULL,
+            rssi INTEGER NOT NULL,
+            lqi INTEGER NOT NULL,
+            demo INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS route_diagnostics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            received_at TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            observer_node INTEGER NOT NULL,
+            dest_addr INTEGER NOT NULL,
+            next_hop_addr INTEGER NOT NULL,
+            state INTEGER NOT NULL,
+            demo INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS source_tx_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            logged_at TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            node_id INTEGER NOT NULL,
+            boot_id INTEGER NOT NULL,
+            seq_num INTEGER NOT NULL,
+            rtt_ms INTEGER,
+            attempted INTEGER,
+            acked INTEGER,
+            timeout_cnt INTEGER,
+            demo INTEGER NOT NULL,
+            UNIQUE (run_id, event_type, node_id, boot_id, seq_num)
         )
     """)
     db.commit()
@@ -254,6 +336,173 @@ def validate(obj) -> dict:
         "rx_duplicate": counters["rx_duplicate"],
         "rx_stale": counters["rx_stale"],
     }
+
+
+def parse_diagnostic_line(line: str) -> dict | None:
+    """Parse ESP-IDF LINK, ROUTE, TX, ACK, ACK_TIMEOUT, Network ready, or Serial drop logs."""
+    clean = strip_ansi(line).strip()
+    if not clean:
+        return None
+
+    m = LINK_LOG_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_link",
+            "observer_node": int(m.group(1)),
+            "peer_addr": int(m.group(2), 16),
+            "relationship": int(m.group(3)),
+            "depth": int(m.group(4)),
+            "rssi": int(m.group(5)),
+            "lqi": int(m.group(6)),
+        }
+
+    m = ROUTE_LOG_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_route",
+            "observer_node": int(m.group(1)),
+            "dest_addr": int(m.group(2), 16),
+            "next_hop_addr": int(m.group(3), 16),
+            "state": int(m.group(4)),
+        }
+
+    m = ACK_LOG_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_ack",
+            "event_type": "ACK",
+            "node_id": int(m.group(1)),
+            "boot_id": int(m.group(2)),
+            "seq_num": int(m.group(3)),
+            "rtt_ms": int(m.group(4)),
+            "attempted": int(m.group(5)),
+            "acked": int(m.group(6)),
+            "timeout_cnt": int(m.group(7)),
+        }
+
+    m = ACK_TIMEOUT_LOG_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_ack_timeout",
+            "event_type": "ACK_TIMEOUT",
+            "node_id": int(m.group(1)),
+            "boot_id": int(m.group(2)),
+            "seq_num": int(m.group(3)),
+            "rtt_ms": None,
+            "attempted": int(m.group(4)),
+            "acked": int(m.group(5)),
+            "timeout_cnt": int(m.group(6)),
+        }
+
+    m = TX_LOG_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_tx",
+            "event_type": "TX",
+            "node_id": int(m.group(1)),
+            "boot_id": int(m.group(2)),
+            "seq_num": int(m.group(3)),
+            "rtt_ms": None,
+            "attempted": int(m.group(4)),
+            "acked": None,
+            "timeout_cnt": None,
+        }
+
+    m = NET_READY_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_net_ready",
+            "short_addr": int(m.group(1), 16),
+            "pan_id": int(m.group(2), 16),
+            "channel": int(m.group(3)),
+        }
+
+    m = SERIAL_DROP_RE.search(clean)
+    if m:
+        return {
+            "type": "diag_serial_drop",
+            "lost_kind": m.group(1),
+            "node_id": int(m.group(2)),
+        }
+
+    return None
+
+
+def record_diagnostic(db: sqlite3.Connection, diag: dict, run_id: str, stamp: str, demo: bool):
+    dtype = diag["type"]
+    if dtype == "diag_link":
+        db.execute(
+            """
+            INSERT INTO link_diagnostics
+            (received_at, run_id, observer_node, peer_addr, relationship, depth, rssi, lqi, demo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                stamp,
+                run_id,
+                diag["observer_node"],
+                diag["peer_addr"],
+                diag["relationship"],
+                diag["depth"],
+                diag["rssi"],
+                diag["lqi"],
+                int(demo),
+            ),
+        )
+        db.commit()
+        obs = NODE_LABELS.get(diag["observer_node"], f"Node{diag['observer_node']}")
+        rel = ZIGBEE_RELATIONSHIPS.get(diag["relationship"], str(diag["relationship"]))
+        print(
+            f"DIAG LINK {obs} -> peer=0x{diag['peer_addr']:04X} ({rel}) "
+            f"| depth={diag['depth']} | rssi={diag['rssi']}dBm | lqi={diag['lqi']}"
+        )
+    elif dtype == "diag_route":
+        db.execute(
+            """
+            INSERT INTO route_diagnostics
+            (received_at, run_id, observer_node, dest_addr, next_hop_addr, state, demo)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                stamp,
+                run_id,
+                diag["observer_node"],
+                diag["dest_addr"],
+                diag["next_hop_addr"],
+                diag["state"],
+                int(demo),
+            ),
+        )
+        db.commit()
+        obs = NODE_LABELS.get(diag["observer_node"], f"Node{diag['observer_node']}")
+        print(
+            f"DIAG ROUTE {obs} | dst=0x{diag['dest_addr']:04X} "
+            f"-> next_hop=0x{diag['next_hop_addr']:04X} (state={diag['state']})"
+        )
+    elif dtype in ("diag_tx", "diag_ack", "diag_ack_timeout"):
+        db.execute(
+            """
+            INSERT OR IGNORE INTO source_tx_logs
+            (logged_at, run_id, event_type, node_id, boot_id, seq_num, rtt_ms, attempted, acked, timeout_cnt, demo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                stamp,
+                run_id,
+                diag["event_type"],
+                diag["node_id"],
+                diag["boot_id"],
+                diag["seq_num"],
+                diag["rtt_ms"],
+                diag["attempted"],
+                diag["acked"],
+                diag["timeout_cnt"],
+                int(demo),
+            ),
+        )
+        db.commit()
+    elif dtype == "diag_serial_drop":
+        print(f"CANH BAO SERIAL QUEUE DAY: mat {diag['lost_kind']} cua N{diag['node_id']}")
 
 
 def check_offline_timeouts(
@@ -510,8 +759,8 @@ def process_line(
     received_at: str | None = None,
     timeout_s: float = OFFLINE_TIMEOUT_S,
 ):
-    line = line.strip()
-    if not line:
+    clean = strip_ansi(line).strip()
+    if not clean:
         return None
 
     stamp = received_at or datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -519,14 +768,16 @@ def process_line(
 
     LOG_DIR.mkdir(exist_ok=True)
     with (LOG_DIR / f"{run_id}.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"received_at": stamp, "demo": demo, "raw": line}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"received_at": stamp, "demo": demo, "raw": clean}, ensure_ascii=False) + "\n")
 
-    # Skip non-JSON ESP-IDF console/bootloader logs cleanly while keeping them in raw log
-    if not line.startswith("{"):
-        return None
+    if not clean.startswith("{"):
+        diag = parse_diagnostic_line(clean)
+        if diag is not None:
+            record_diagnostic(db, diag, run_id, stamp, demo)
+        return diag
 
     try:
-        rec = validate(_loads_no_duplicate_keys(line))
+        rec = validate(_loads_no_duplicate_keys(clean))
         if rec["type"] == "status":
             _apply_status_record(db, rec, run_id, stamp, demo)
         else:
@@ -542,23 +793,19 @@ def _encode_serial_json(payload: dict) -> str:
 
 
 def create_demo(db: sqlite3.Connection, run_id: str, simulate_failover: bool = False):
-    """Simulate Coordinator USB Serial JSON v1 stream (type='status' + type='data').
-
-    Roles matching Firmware:
-      - node_id 1 (N1): Router
-      - node_id 2 (N2): Router
-      - node_id 3 (N3): End Device
-      - node_id 4 (N4): End Device
-    """
+    """Simulate Coordinator USB Serial JSON v1 stream + ESP-IDF LINK/ROUTE diagnostics."""
     total_cycles = 20
     start = datetime.now(timezone.utc) - timedelta(seconds=total_cycles * 10)
     source_addrs = {1: 0x1101, 2: 0x2202, 3: 0x3303, 4: 0x4404}
     boot_ids = {1: 1, 2: 1, 3: 1, 4: 1}
     seq_counters = {1: 0, 2: 0, 3: 0, 4: 0}
+    tx_attempted = {1: 0, 2: 0, 3: 0, 4: 0}
+    tx_acked = {1: 0, 2: 0, 3: 0, 4: 0}
+    tx_timeouts = {1: 0, 2: 0, 3: 0, 4: 0}
     rx_unique = {1: 0, 2: 0, 3: 0, 4: 0}
     node_online_gw = {1: False, 2: False, 3: False, 4: False}
 
-    # 1. Gateway startup emits initial Offline status for node_id 1..4 (zigbee_init.c)
+    # 1. Gateway startup emits initial Offline status for node_id 1..4
     boot_stamp = start.isoformat(timespec="milliseconds")
     for nid in NODE_IDS:
         init_status = {
@@ -575,13 +822,51 @@ def create_demo(db: sqlite3.Connection, run_id: str, simulate_failover: bool = F
         stamp = cycle_dt.isoformat(timespec="milliseconds")
         gw_base_ms = cycle * 10000
 
+        # Emit periodic 30-second Coordinator LINK & ROUTE diagnostic snapshots (matching zigbee_init.c)
+        if cycle % 3 == 0:
+            process_line(
+                db,
+                f"I ({gw_base_ms}) ZIGBEE: LINK node=0 peer=0x1101 relationship=1 depth=1 rssi=-51 lqi=218",
+                run_id,
+                True,
+                stamp,
+            )
+            process_line(
+                db,
+                f"I ({gw_base_ms}) ZIGBEE: ROUTE node=0 destination=0x3303 next_hop=0x1101 state=0",
+                run_id,
+                True,
+                stamp,
+            )
+            if not (simulate_failover and cycle >= 11):
+                process_line(
+                    db,
+                    f"I ({gw_base_ms}) ZIGBEE: LINK node=0 peer=0x2202 relationship=1 depth=1 rssi=-54 lqi=206",
+                    run_id,
+                    True,
+                    stamp,
+                )
+                process_line(
+                    db,
+                    f"I ({gw_base_ms}) ZIGBEE: ROUTE node=0 destination=0x4404 next_hop=0x2202 state=0",
+                    run_id,
+                    True,
+                    stamp,
+                )
+            elif simulate_failover and cycle >= 16:
+                # After Router N2 fails, End Device N4 rejoins through surviving Router N1
+                process_line(
+                    db,
+                    f"I ({gw_base_ms}) ZIGBEE: ROUTE node=0 destination=0x4404 next_hop=0x1101 state=0",
+                    run_id,
+                    True,
+                    stamp,
+                )
+
         for nid in NODE_IDS:
-            # Failover scenario: Router N2 loses power from cycle 11 onward (>40s -> Offline)
             if simulate_failover and nid == 2 and cycle >= 11:
                 continue
 
-            # Failover scenario: End Device N4 loses parent link for 5 cycles (50s > 40s -> auto-Offline),
-            # then reboots/rejoins at cycle 17 with boot_id=2 and seq_num=0
             if simulate_failover and nid == 4 and 11 <= cycle <= 15:
                 if cycle == 15:
                     node_online_gw[4] = False
@@ -589,17 +874,57 @@ def create_demo(db: sqlite3.Connection, run_id: str, simulate_failover: bool = F
             if simulate_failover and nid == 4 and cycle == 16:
                 boot_ids[4] = 2
                 seq_counters[4] = 0
+                tx_attempted[4] = 0
+                tx_acked[4] = 0
+                tx_timeouts[4] = 0
                 rx_unique[4] = 0
                 node_online_gw[4] = False
 
             seq = seq_counters[nid]
             seq_counters[nid] += 1
+            tx_attempted[nid] += 1
 
-            # Simulate 1 dropped RF packet on End Device N3 (cycle 7) for PDR evaluation
+            # Record simulated source TX log so PDR/RTT tools work out-of-the-box in demo mode
+            record_diagnostic(
+                db,
+                {
+                    "type": "diag_tx",
+                    "event_type": "TX",
+                    "node_id": nid,
+                    "boot_id": boot_ids[nid],
+                    "seq_num": seq,
+                    "rtt_ms": None,
+                    "attempted": tx_attempted[nid],
+                    "acked": None,
+                    "timeout_cnt": None,
+                },
+                run_id,
+                stamp,
+                True,
+            )
+
+            # Simulate 1 dropped RF packet on End Device N3 (cycle 7)
             if nid == 3 and cycle == 7:
+                tx_timeouts[nid] += 1
+                record_diagnostic(
+                    db,
+                    {
+                        "type": "diag_ack_timeout",
+                        "event_type": "ACK_TIMEOUT",
+                        "node_id": nid,
+                        "boot_id": boot_ids[nid],
+                        "seq_num": seq,
+                        "rtt_ms": None,
+                        "attempted": tx_attempted[nid],
+                        "acked": tx_acked[nid],
+                        "timeout_cnt": tx_timeouts[nid],
+                    },
+                    run_id,
+                    stamp,
+                    True,
+                )
                 continue
 
-            # Simulate transient SHT40 I2C disconnect on End Device N3 at cycle 12 (temperature=null, online=true)
             is_sensor_err = (nid == 3 and cycle == 12)
             if is_sensor_err:
                 status = "sensor_error"
@@ -649,7 +974,27 @@ def create_demo(db: sqlite3.Connection, run_id: str, simulate_failover: bool = F
             }
             process_line(db, _encode_serial_json(data_msg), run_id, True, stamp)
 
-    # Final timeout sweep at end of simulation
+            # Simulated source ACK RTT (~185ms for 1-hop Routers N1/N2, ~245ms for 2-hop EDs N3/N4 due to 4-fragment spacing)
+            tx_acked[nid] += 1
+            sim_rtt_ms = (182 + nid * 4 + (cycle % 5) * 3) if nid in (1, 2) else (238 + nid * 5 + (cycle % 6) * 4)
+            record_diagnostic(
+                db,
+                {
+                    "type": "diag_ack",
+                    "event_type": "ACK",
+                    "node_id": nid,
+                    "boot_id": boot_ids[nid],
+                    "seq_num": seq,
+                    "rtt_ms": sim_rtt_ms,
+                    "attempted": tx_attempted[nid],
+                    "acked": tx_acked[nid],
+                    "timeout_cnt": tx_timeouts[nid],
+                },
+                run_id,
+                stamp,
+                True,
+            )
+
     end_dt = start + timedelta(seconds=total_cycles * 10)
     check_offline_timeouts(db, run_id, demo=True, now=end_dt, timeout_s=OFFLINE_TIMEOUT_S)
     print(f"Da tao du lieu DEMO JSON v1 (failover={simulate_failover}), run_id={run_id}.")
@@ -658,7 +1003,6 @@ def create_demo(db: sqlite3.Connection, run_id: str, simulate_failover: bool = F
 def _open_serial(port: str, baud: int):
     import serial
 
-    # Match Firmware/tools/serial_capture.py: keep DTR/RTS low to avoid resetting ESP32-C6
     conn = serial.Serial(port=None, baudrate=baud, timeout=1)
     conn.dtr = False
     conn.rts = False
@@ -678,14 +1022,28 @@ def main():
     )
     source.add_argument("--port", help="Cong USB Serial cua Coordinator, vi du COM5")
     parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--run-id", help="Ma lan thu nghiem (VD: T2_1HOP, T3_2HOP, T6_FAILOVER)")
+    parser.add_argument("--run-id", help="Ma lan thu nghiem (VD: T2_1HOP_10S, T2_1HOP_60S, T3_2HOP, T6_FAILOVER)")
+    parser.add_argument(
+        "--period",
+        type=float,
+        default=10.0,
+        help="Chu ky gui du kien cua Firmware (giay, VD: 10 hoac 60). Tu dong dieu chinh offline-timeout neu chua chi dinh.",
+    )
     parser.add_argument(
         "--offline-timeout",
         type=float,
-        default=OFFLINE_TIMEOUT_S,
-        help=f"Nguong tu dong bao Offline khi mat ket noi (mac dinh {OFFLINE_TIMEOUT_S:.0f}s)",
+        default=None,
+        help="Nguong tu dong bao Offline khi mat ket noi (mac dinh 40s cho chu ky 10s, hoac 3.5 * period cho chu ky >10s)",
     )
     args = parser.parse_args()
+
+    if args.offline_timeout is not None:
+        effective_timeout = args.offline_timeout
+    elif args.period <= 10.0:
+        effective_timeout = OFFLINE_TIMEOUT_S
+    else:
+        # Match Requirement R4 (> 3 report cycles without packet -> Offline, e.g. 200s for 60s cycle)
+        effective_timeout = max(OFFLINE_TIMEOUT_S, round(args.period * 3.35, 1))
 
     if args.demo_failover:
         prefix = "DEMO_T6_FAILOVER"
@@ -707,7 +1065,7 @@ def main():
         try:
             print(
                 f"Dang doc {args.port}, baud={args.baud}, run_id={run_id}, "
-                f"offline_timeout={args.offline_timeout:.0f}s. Ctrl+C de dung."
+                f"period={args.period:g}s, offline_timeout={effective_timeout:g}s. Ctrl+C de dung."
             )
             with _open_serial(args.port, args.baud) as ser:
                 pending = bytearray()
@@ -715,7 +1073,7 @@ def main():
                     chunk = ser.read(512)
                     if not chunk:
                         check_offline_timeouts(
-                            db, run_id, demo=False, timeout_s=args.offline_timeout
+                            db, run_id, demo=False, timeout_s=effective_timeout
                         )
                         continue
                     pending.extend(chunk)
@@ -727,12 +1085,12 @@ def main():
                             raw_line.decode("utf-8", errors="replace"),
                             run_id,
                             False,
-                            timeout_s=args.offline_timeout,
+                            timeout_s=effective_timeout,
                         )
                     if len(pending) > 4096:
                         pending.clear()
                     check_offline_timeouts(
-                        db, run_id, demo=False, timeout_s=args.offline_timeout
+                        db, run_id, demo=False, timeout_s=effective_timeout
                     )
         except KeyboardInterrupt:
             print("Da dung nhan du lieu.")

@@ -1,63 +1,58 @@
-# Receiver và Dashboard WSN
+# Phần mềm PC Gateway, Dashboard & Bộ công cụ đo kiểm T1–T8 (EE4552)
 
-Phần mềm PC nhận **Serial firmware v1**, lưu SQLite và raw log, rồi hiển thị bằng Streamlit. [Đặc tả Serial v1](../Firmware/README.md#serial-v1).
+Phần mềm máy tính nhận dữ liệu **JSON Serial v1** và log chẩn đoán (`LINK`, `ROUTE`, `TX`, `ACK`) từ ESP32-C6 Zigbee Coordinator và các node cảm biến, lưu SQLite + raw log, hiển thị Streamlit Dashboard và xuất bảng số liệu báo cáo cho 8 bài thực nghiệm **T1–T8**.
 
-## Cài đặt và demo
-
-Windows, Python 3.10 trở lên; chạy tại thư mục `Software-Test`:
+## 1. Cài đặt môi trường (Windows PowerShell)
 
 ```powershell
+cd Software-Test
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe gateway.py --demo-failover --run-id DEMO_001
+```
+
+## 2. Chạy kiểm thử & Demo mô phỏng
+
+```powershell
+# Kiểm thử unit test toàn bộ giao thức JSON v1, timeout >40s và công cụ T1-T8
+.\.venv\Scripts\python.exe test_gateway.py
+
+# Tạo dữ liệu giả lập chuẩn JSON v1 (kèm log LINK/ROUTE/RTT)
+.\.venv\Scripts\python.exe gateway.py --demo --run-id DEMO_NORMAL
+.\.venv\Scripts\python.exe gateway.py --demo-failover --run-id DEMO_T6_FAILOVER
+
+# Mở giao diện Dashboard
 .\.venv\Scripts\python.exe -m streamlit run dashboard.py
 ```
 
-Chọn run DEMO_001. Có 67 report: N1/N2 là Router, N3/N4 là ED; N2 ngừng gửi, N4 có annotation mô phỏng chuyển từ N2 qua N1, mẫu cuối N3 lỗi cảm biến. Dữ liệu demo không dùng làm bằng chứng RF. Dùng Run ID mới cho mỗi lần thử. `--demo` chạy kịch bản không mất Router.
+## 3. Chạy thực nghiệm trên phần cứng ESP32-C6 (T1 – T8)
 
-## Nhận từ bo
+> Đóng `idf.py monitor` trước khi mở `gateway.py` hoặc `node_logger.py` trên cùng cổng COM. Các công cụ tự giữ `DTR=False, RTS=False` để không làm reset mạch khi kết nối.
 
-Đóng ESP-IDF Monitor trước khi mở receiver trên cùng cổng:
+- **Terminal 1 – Thu dữ liệu từ Coordinator (`GW`):**
+  ```powershell
+  # Chu kỳ gửi 10 giây (tự báo Offline khi mất kết nối > 40s)
+  .\.venv\Scripts\python.exe gateway.py --port COM5 --baud 115200 --period 10 --run-id T3_2HOP_10S
 
-```powershell
-.\.venv\Scripts\python.exe gateway.py --port COM5 --baud 115200 --run-id RF_001
-```
+  # Khi đo cấu hình chu kỳ gửi 60 giây (tự động đặt ngưỡng Offline ~200s > 3 chu kỳ theo R4)
+  .\.venv\Scripts\python.exe gateway.py --port COM5 --baud 115200 --period 60 --run-id T2_1HOP_60S
+  ```
 
-Mở Dashboard trong terminal thứ hai. Mặc định `--schema firmware-v1`; không cần đổi ID hay field trên firmware.
+- **Terminal 2 (Khuyến nghị cho T2, T3, T4, T5, T6) – Thu log `TX / ACK (rtt_ms) / LINK (Parent, RSSI, LQI)` từ mạch nguồn/Router:**
+  ```powershell
+  # Thu trực tiếp 1 hoặc nhiều cổng COM của N1..N4 cùng lúc:
+  .\.venv\Scripts\python.exe node_logger.py --port COM6 COM7 --run-id T3_2HOP_10S
 
-```json
-{"v":1,"node_id":3,"boot_id":7,"seq_num":17,"timestamp":120000,"temperature":26.50,"status":"ok","hop_count":null,"source_id":3,"destination_id":0,"type":"data","online":true,"source_addr":31424,"received_ms":121000,"rssi":null,"lqi":null,"rx_unique":18,"rx_duplicate":0,"rx_stale":0}
-```
+  # Hoặc import file log .txt/.log đã lưu từ máy khác:
+  .\.venv\Scripts\python.exe node_logger.py --import-file n3_monitor.txt --run-id T3_2HOP_10S
+  ```
 
-`type=status` dùng schema riêng, chưa có version:
+- **Terminal 3 – Mở Dashboard giám sát & xuất CSV:**
+  ```powershell
+  .\.venv\Scripts\python.exe -m streamlit run dashboard.py
+  ```
 
-```json
-{"type":"status","node_id":3,"online":false,"received_ms":156000}
-```
-
-Một record trên một dòng. Receiver giữ buffer khi Serial trả từng phần, kiểm key trùng/version/kiểu/range, lưu raw log cả dòng lỗi rồi tiếp tục nhận. Dòng quá 4096 byte bị loại đến newline và ghi marker với phần đầu đã giữ; log này không phải bản capture byte-for-byte của dòng quá dài.
-
-## Database và trạng thái
-
-- `wsn.db`: bảng packets, node_events và runs. Data sensor_error có temp_c=NULL vẫn được lưu; status event không tăng số report nhận.
-- DB cũ được backup thành `wsn.db.before-v1-<UTC>.bak` trước migration trong transaction. Giữ dữ liệu lịch sử và khóa chống trùng; layout lạ bị từ chối để kiểm tra thủ công.
-- Dashboard đọc được DB legacy chưa migration. Dữ liệu lịch sử giữ nguyên nhãn legacy, topology cũ không tự được xác minh.
-- Khi nguồn thật dùng format cũ, chọn rõ `--schema legacy`. Không trộn schema hoặc demo/live trong cùng Run ID.
-- `received_at` là UTC PC; `timestamp` và `received_ms` là uptime hai thiết bị khác nhau. Không dùng phép trừ hai uptime để suy RTT.
-- Counters uint64 và received_ms lưu TEXT thập phân để giữ chính xác; các cột nhiệt độ/sequence có kiểu số phù hợp.
-- Dashboard kết hợp status GW với timeout PC, mặc định 35 s. Đổi timeout khi đổi chu kỳ report. Bấm Làm mới để tính lại; chưa tự polling.
-
-## Đọc kết quả đúng cách
-
-Tuyến/RSSI/LQI/RTT không có nguồn đo thì để null. Demo chỉ thêm annotation tuyến vào DB demo, không thay report radio. Lỗi cảm biến hiển thị `--`, không thành 0 °C hoặc tự biến node thành Offline. Giá trị Offline nếu còn hiển thị là mẫu cuối, không phải phép đo hiện thời.
-
-Tỷ lệ nhận theo khoảng sequence là ước lượng, không phải PDR chính thức. Logic tách boot, xử lý wrap uint32, bỏ span mơ hồ; vẫn cần TX log để biết mất gói ở hai đầu cửa sổ. Xuất CSV report và CSV sự kiện riêng trên Dashboard.
-
-## Kiểm thử
-
-```powershell
-$env:CJSON_DIR = 'C:/Espressif/frameworks/esp-idf-v5.4.5/components/json/cJSON'
-.\.venv\Scripts\python.exe -m unittest discover -s . -v
-```
-
-Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 07/12/2026 đạt **18/18**, gồm 14 test receiver/contract/logic và 4 test Dashboard. Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).
+- **Tổng hợp nhanh bảng kết quả T1–T8 trên dòng lệnh:**
+  ```powershell
+  .\.venv\Scripts\python.exe evaluate_tests.py --run-id T3_2HOP_10S --ref-temp 27.5
+  .\.venv\Scripts\python.exe evaluate_tests.py --t7-demo
+  ```
