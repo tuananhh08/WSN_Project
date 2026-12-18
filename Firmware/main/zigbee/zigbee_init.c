@@ -297,43 +297,62 @@ static bool direct_neighbor(uint8_t relationship)
            relationship == ESP_ZB_NWK_RELATIONSHIP_NONE_OF_THE_ABOVE;
 }
 
-/* Estimate the path of a report from the GW's own tables (caller holds the
- * Zigbee lock). A source in the neighbor table is 1 hop; otherwise the active
- * route's next hop is taken as the relay, 2 hops when that relay is itself a
- * neighbor. The route table describes GW -> source, so this is an estimate of
- * the upstream path, and stays unknown until a route has been discovered. */
-static void estimate_path(uint16_t source, wsn_link_t *link)
+/* Direct link from the GW to a relay or source: its LQI, -1 when absent. */
+static int direct_lqi(uint16_t addr, bool child_only)
+{
+    esp_zb_nwk_neighbor_info_t neighbor;
+    esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
+    while (esp_zb_nwk_get_next_neighbor(&it, &neighbor) == ESP_OK)
+        if (neighbor.short_addr == addr && (child_only ? neighbor.relationship == ESP_ZB_NWK_RELATIONSHIP_CHILD
+                                                         : direct_neighbor(neighbor.relationship)))
+            return neighbor.lqi;
+    return -1;
+}
+
+/* Path of a report (caller holds the Zigbee lock).
+ * 1. A source that is the GW's own child sends to the GW directly: 1 hop.
+ * 2. A v2 report names the source's next hop ('parent', from the source's own
+ *    tables): 0x0000 is 1 hop; a relay that is a GW neighbor is 2 hops.
+ * 3. Otherwise (v1 node) estimate from the GW's tables: a source in the
+ *    neighbor table is 1 hop, else the active route's next hop is the relay.
+ *    The route table describes GW -> source, so this is only an estimate. */
+static void estimate_path(uint16_t source, const wsn_report_t *report, wsn_link_t *link)
 {
     link->lqi = -1;
     link->hops = 0;
     link->relay = -1;
-    esp_zb_nwk_neighbor_info_t neighbor;
-    esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
-    while (esp_zb_nwk_get_next_neighbor(&it, &neighbor) == ESP_OK) {
-        if (neighbor.short_addr == source && direct_neighbor(neighbor.relationship)) {
-            link->hops = 1;
-            link->relay = 0;
-            link->lqi = neighbor.lqi;
+    int lqi = direct_lqi(source, true);
+    if (lqi >= 0) {
+        link->hops = 1; link->relay = 0; link->lqi = lqi;
+        return;
+    }
+    if (report->has_parent) {
+        if (report->parent == 0x0000) {
+            link->hops = 1; link->relay = 0; link->lqi = direct_lqi(source, false);
             return;
         }
-    }
-    esp_zb_nwk_route_info_t route;
-    it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
-    while (esp_zb_nwk_get_next_route(&it, &route) == ESP_OK) {
-        if (route.dest_addr == source && route.flags.status == ESP_ZB_NWK_ROUTE_STATE_ACTIVE &&
-            route.next_hop_addr != source) {
-            link->relay = route.next_hop_addr;
-            break;
+        link->relay = report->parent;
+    } else {
+        lqi = direct_lqi(source, false);
+        if (lqi >= 0) {
+            link->hops = 1; link->relay = 0; link->lqi = lqi;
+            return;
+        }
+        esp_zb_nwk_route_info_t route;
+        esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
+        while (esp_zb_nwk_get_next_route(&it, &route) == ESP_OK) {
+            if (route.dest_addr == source && route.flags.status == ESP_ZB_NWK_ROUTE_STATE_ACTIVE &&
+                route.next_hop_addr != source) {
+                link->relay = route.next_hop_addr;
+                break;
+            }
         }
     }
     if (link->relay <= 0) return;
-    it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
-    while (esp_zb_nwk_get_next_neighbor(&it, &neighbor) == ESP_OK) {
-        if (neighbor.short_addr == (uint16_t)link->relay && direct_neighbor(neighbor.relationship)) {
-            link->hops = 2;
-            link->lqi = neighbor.lqi; /* last hop is relay -> GW */
-            return;
-        }
+    lqi = direct_lqi((uint16_t)link->relay, false);
+    if (lqi >= 0) {
+        link->hops = 2;
+        link->lqi = lqi; /* last hop is relay -> GW */
     }
 }
 
@@ -366,7 +385,7 @@ static void gateway_worker(void *arg)
                     /* 0 dBm is not a plausible 802.15.4 reading: treat as "not reported". */
                     wsn_link_t link = {.has_rssi = item.rssi != 0, .rssi = item.rssi};
                     esp_zb_lock_acquire(portMAX_DELAY);
-                    estimate_path(item.source, &link);
+                    estimate_path(item.source, &report, &link);
                     esp_zb_lock_release();
                     if (became_online) gateway_serial_send_status(report.node_id, true, now);
                     if (gateway_serial_send_data(&report, item.source, now,
@@ -385,9 +404,17 @@ static void gateway_worker(void *arg)
     }
 }
 #else
+/* ZBOSS fills an entry it never received from with rssi=127 and lqi=0. */
+static bool link_measured(const esp_zb_nwk_neighbor_info_t *n)
+{
+    return n->lqi != 0 && n->rssi != 127 && n->rssi != 0;
+}
+
 /* The source's own next hop, from its own tables (caller holds the Zigbee lock).
- * End Device: its parent. Router: the GW when it is a neighbor (direct
- * delivery), else the next hop of its active route to 0x0000. */
+ * End Device: its parent. A stale PARENT entry (from an earlier join, never
+ * heard since) can remain next to the current one, so a PARENT entry with a
+ * measured link wins over one without. Router: the GW when it is a neighbor
+ * (direct delivery), else the next hop of its active route to 0x0000. */
 static void fill_parent(wsn_report_t *r)
 {
     esp_zb_nwk_neighbor_info_t n;
@@ -395,7 +422,10 @@ static void fill_parent(wsn_report_t *r)
     int32_t next_hop = -1;
 #if WSN_DEVICE_ROLE == WSN_ROLE_END_DEVICE
     while (esp_zb_nwk_get_next_neighbor(&it, &n) == ESP_OK)
-        if (n.relationship == ESP_ZB_NWK_RELATIONSHIP_PARENT) { next_hop = n.short_addr; break; }
+        if (n.relationship == ESP_ZB_NWK_RELATIONSHIP_PARENT) {
+            next_hop = n.short_addr;
+            if (link_measured(&n)) break;
+        }
 #else
     while (esp_zb_nwk_get_next_neighbor(&it, &n) == ESP_OK)
         if (n.short_addr == 0x0000) { next_hop = 0; break; }
@@ -416,11 +446,11 @@ static void fill_parent(wsn_report_t *r)
     it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
     while (esp_zb_nwk_get_next_neighbor(&it, &n) == ESP_OK)
         if (n.short_addr == r->parent) {
-            r->has_parent_rssi = n.rssi != 0; /* 0 dBm: not measured */
+            /* Unmeasured link: report null, never the 127/0 placeholders. */
+            r->has_parent_rssi = r->has_parent_lqi = link_measured(&n);
             r->parent_rssi = n.rssi;
-            r->has_parent_lqi = true;
             r->parent_lqi = n.lqi;
-            break;
+            if (link_measured(&n)) break;
         }
 }
 

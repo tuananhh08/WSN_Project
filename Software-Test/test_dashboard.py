@@ -47,6 +47,32 @@ class DashboardTests(unittest.TestCase):
             if mode == "legacy":
                 self.assertEqual(app.metric[2].value, "26.50 °C")
 
+    def test_new_run_is_listed_and_followed(self):
+        from streamlit.testing.v1 import AppTest
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+
+            def add(run, node):
+                with contextlib.closing(sqlite3.connect(path)) as db, \
+                     patch.object(gateway, "LOG_DIR", Path(tmp) / "logs"), contextlib.redirect_stdout(io.StringIO()):
+                    gateway.init_db(db)
+                    gateway.process_line(db, json.dumps(gateway.demo_report(node, 1)), run, False)
+            add("RF_002", 1)
+            source = Path(__file__).with_name("dashboard.py").read_text(encoding="utf-8")
+            source = source.replace('DB_PATH = ROOT / "wsn.db"', f'DB_PATH = Path({str(path)!r})')
+            app = AppTest.from_string(source, default_timeout=30).run()
+            self.assertEqual(app.selectbox[0].value, "RF_002")
+            add("RF_003", 2)
+            app.run()
+            self.assertEqual(app.selectbox[0].options, ["RF_003", "RF_002"])
+            self.assertEqual(app.selectbox[0].value, "RF_003")
+            # An older run chosen on purpose is kept when another run starts.
+            app.selectbox[0].select("RF_002").run()
+            add("RF_004", 3)
+            app.run()
+            self.assertEqual(app.selectbox[0].options[0], "RF_004")
+            self.assertEqual(app.selectbox[0].value, "RF_002")
+
     def test_demo(self):
         self.run_dashboard("demo")
 

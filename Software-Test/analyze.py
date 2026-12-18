@@ -28,7 +28,7 @@ DB_PATH = ROOT / "wsn.db"
 
 def load(db_path, run_ids=None):
     """(packets, events, marks) for the given runs, read only."""
-    with closing(sqlite3.connect(Path(db_path).as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         packets = pd.read_sql_query("SELECT * FROM packets ORDER BY id", db)
         events = pd.read_sql_query("SELECT * FROM node_events ORDER BY id", db) if "node_events" in tables else pd.DataFrame()
@@ -37,7 +37,26 @@ def load(db_path, run_ids=None):
         packets = packets[packets["run_id"].isin(run_ids)]
         events = events[events["run_id"].isin(run_ids)] if not events.empty else events
         marks = marks[marks["run_id"].isin(run_ids)] if not marks.empty else marks
-    return packets.reset_index(drop=True), events.reset_index(drop=True), marks.reset_index(drop=True)
+    return clean(packets).reset_index(drop=True), events.reset_index(drop=True), marks.reset_index(drop=True)
+
+
+INT_COLUMNS = ("route_hops", "rssi", "lqi", "rtt_ms", "period_ms", "parent_addr", "parent_rssi", "parent_lqi",
+               "tx_retx", "ack_fail")
+
+
+def clean(packets):
+    """Whole-number columns as nullable integers (CSV shows 1, not 1.0), and the
+    ZBOSS 'never measured' parent link (rssi 127, lqi 0) stored by older firmware as unknown."""
+    packets = packets.copy()
+    for column in INT_COLUMNS:
+        if column in packets:
+            packets[column] = pd.to_numeric(packets[column], errors="coerce").round().astype("Int64")
+    if "parent_rssi" in packets:
+        placeholder = packets["parent_rssi"].eq(127).fillna(False)
+        packets.loc[placeholder, "parent_rssi"] = pd.NA
+        if "parent_lqi" in packets:
+            packets.loc[placeholder & packets["parent_lqi"].eq(0).fillna(False), "parent_lqi"] = pd.NA
+    return packets
 
 
 def _times(frame):
@@ -85,6 +104,21 @@ def _route(part):
     return f"{node} -> GW" if parent == "GW" else f"{node} -> {parent} -> GW"
 
 
+def _route_check(part, hops_gw):
+    """Does the node-reported path agree with the GW's? 'ok', 'lech: ...' or None.
+    A disagreement (e.g. RF_004: N3 named N1 as parent while the GW heard N3
+    directly) must be resolved from the node's LINK log before it is used for T3."""
+    if "parent_id" not in part or part["parent_id"].isna().all() or hops_gw is None:
+        return None
+    parent = part["parent_id"].dropna().mode().iloc[0]
+    node_hops = 1 if parent == "GW" else 2
+    if node_hops == hops_gw:
+        return "ok"
+    unmeasured = "parent_rssi" in part and part["parent_rssi"].isna().all()
+    return (f"lech: node bao {node_hops} hop qua {parent}, GW do {hops_gw} hop"
+            + ("; lien ket toi parent chua tung do (muc parent cu)" if unmeasured else ""))
+
+
 def link_summary(packets):
     """One row per (run, node): reliability, RTT, retransmissions, link quality, route."""
     rows = []
@@ -115,6 +149,7 @@ def link_summary(packets):
             "route": _route(part),
             "hops_gw": part["route_hops"].dropna().mode().iloc[0] if part["route_hops"].notna().any() else None,
         }
+        row["route_check"] = _route_check(part, row["hops_gw"])
         for column, label in (("rssi", "gw_rssi"), ("lqi", "gw_lqi"), ("parent_rssi", "parent_rssi"), ("parent_lqi", "parent_lqi")):
             values = part[column].dropna().astype(float) if column in part else pd.Series(dtype=float)
             row[f"{label}_mean"] = round(values.mean(), 1) if len(values) else None

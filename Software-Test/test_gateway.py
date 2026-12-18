@@ -137,6 +137,14 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT v,period_ms,rtt_ms FROM packets WHERE node_id='N4'").fetchone(), (1, None, None))
         self.assertEqual(self.send(dict(v1, rtt_ms=5)), "invalid")  # v1 cannot carry telemetry
 
+    def test_unmeasured_parent_link_is_stored_as_unknown(self):
+        # Older firmware sent ZBOSS's 'never measured' placeholders (seen in RF_004).
+        self.assertEqual(self.send(dict(gateway.demo_report(1, 1), source_addr=0xC270)), "data")
+        n3 = dict(gateway.demo_report(3, 6, parent=0xC270), p_rssi=127, p_lqi=0)
+        self.assertEqual(self.send(n3), "data")
+        self.assertEqual(self.db.execute("SELECT parent_id,parent_rssi,parent_lqi FROM packets WHERE node_id='N3'")
+                         .fetchone(), ("N1", None, None))
+
     def test_marks_are_stored_and_logged(self):
         stamp = gateway.add_mark(self.db, "TEST", "  tat   N1 ")
         self.assertEqual(stamp, self.db.execute("SELECT received_at FROM annotations").fetchone()[0])
@@ -348,6 +356,28 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(summary["route"], "N3 -> GW")
         demo = analyze.link_summary(self.packets[self.packets["run_id"] == "DEMO_T6"]).set_index("node")
         self.assertEqual(demo.loc["N3", "route"], "N3 -> N1 -> GW")
+
+    def test_route_disagreement_and_integer_export(self):
+        with contextlib.closing(sqlite3.connect(self.path)) as db, contextlib.redirect_stdout(io.StringIO()):
+            gateway.process_line(db, json.dumps(dict(gateway.demo_report(1, 1), source_addr=0xC270)), "MISMATCH", False)
+            for seq in range(3):
+                report = dict(gateway.demo_report(3, seq, parent=0xC270), route_hops=1, relay_addr=0, rssi=-45, lqi=200)
+                gateway.process_line(db, json.dumps(report), "MISMATCH", False)
+        # Old rows written before the protocol fix keep the 127/0 placeholders.
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE packets SET parent_rssi=127, parent_lqi=0 WHERE run_id='MISMATCH'")
+            db.commit()
+        packets, _, _ = analyze.load(self.path, ["MISMATCH"])
+        self.assertTrue(packets["parent_rssi"].isna().all() and packets["parent_lqi"].isna().all())
+        packets = packets[packets["node_id"] == "N3"]
+        row = analyze.link_summary(packets).iloc[0]
+        self.assertEqual((row["route"], row["hops_gw"]), ("N3 -> N1 -> GW", 1))
+        self.assertTrue(row["route_check"].startswith("lech: node bao 2 hop qua N1, GW do 1 hop"))
+        ok = analyze.link_summary(self.packets[self.packets["run_id"] == "PDR"]).iloc[0]
+        self.assertIsNone(ok["route_check"])  # no GW path in this run: nothing to compare
+        header, first = packets.to_csv(index=False).splitlines()[:2]
+        values = dict(zip(header.split(","), first.split(",")))
+        self.assertEqual((values["route_hops"], values["rssi"], values["parent_addr"]), ("1", "-45", "49776"))
 
     def test_outage_detection_and_recovery_from_marks(self):
         rows = analyze.outages(self.packets, self.events, self.marks).set_index("node")

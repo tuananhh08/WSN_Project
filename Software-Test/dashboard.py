@@ -8,7 +8,7 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
-from analyze import export_xlsx, link_summary, outages
+from analyze import clean, export_xlsx, link_summary, outages
 from dashboard_logic import NODE_ROLES, node_state, time_series
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +37,7 @@ def load():
     for column in ("period_ms", "parent_id", "parent_rssi", "parent_lqi", "tx_retx", "ack_fail", "lqi"):
         if column not in packets:  # DBs written before the T1-T8 update
             packets[column] = None
-    return packets, events, marks
+    return clean(packets), events, marks
 
 
 def runs_by_recency(packets, events):
@@ -58,8 +58,17 @@ if not run_ids:
     st.info("Chưa có bản tin hoặc trạng thái node.")
     st.stop()
 
-run_id = st.sidebar.selectbox("Lần thử nghiệm (Run ID)", run_ids, index=0,
-                              help="Sắp xếp theo thời điểm nhận gần nhất. Run mới xuất hiện sau khi tải lại trang.")
+# A run that appears while the page is open is selected automatically when the
+# user was following the newest run; an explicitly chosen older run is kept.
+known = st.session_state.get("known_runs")
+if known is not None and run_ids[0] not in known and st.session_state.get("run_id") in (None, known[0] if known else None):
+    st.session_state["run_id"] = run_ids[0]
+if st.session_state.get("run_id") not in run_ids:
+    st.session_state["run_id"] = run_ids[0]
+st.session_state["known_runs"] = run_ids
+run_id = st.sidebar.selectbox("Lần thử nghiệm (Run ID)", run_ids, key="run_id",
+                              help="Sắp xếp theo thời điểm nhận gần nhất. Run mới tự xuất hiện và được chọn "
+                                   "nếu bạn đang xem run mới nhất.")
 limit = st.sidebar.number_input("Ngưỡng cảnh báo (°C)", min_value=0.0, max_value=80.0, value=30.0)
 timeout = st.sidebar.number_input("Timeout nhận trên PC (giây)", min_value=1, value=35,
                                   help="Tối thiểu; node báo chu kỳ dài hơn được giãn thành 3 × chu kỳ + 5 s, giống GW.")
@@ -70,9 +79,11 @@ st.sidebar.button("Làm mới ngay", help="Tải lại cả trang, kể cả dan
 
 @st.fragment(run_every=interval if auto else None)
 def body():
-    # Re-read the DB on every (auto) refresh; the sidebar run list only refreshes
-    # on a full page rerun, because a fragment may not write to the sidebar.
+    # Re-read the DB on every (auto) refresh. A fragment may not write to the
+    # sidebar, so a new run triggers a full rerun that rebuilds the run list.
     packets, all_events, all_marks = load()
+    if set(runs_by_recency(packets, all_events)) - set(st.session_state.get("known_runs", [])):
+        st.rerun(scope="app")  # new Run ID: rebuild the sidebar list
     view = packets.loc[packets["run_id"] == run_id].copy()
     ev = all_events.loc[all_events["run_id"] == run_id].copy() if not all_events.empty else all_events.copy()
     marks = all_marks.loc[all_marks["run_id"] == run_id].copy()

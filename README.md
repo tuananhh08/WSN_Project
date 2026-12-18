@@ -4,7 +4,7 @@
 
 **Công nghệ:** ESP-IDF 5.5.1 · ESP Zigbee 1.6.8 · ZBOSS 1.6.4 · Python · SQLite · Streamlit.
 
-> **Kết quả kiểm chứng ngày 15/12/2026:** build ESP-IDF 5.5.1 thành công cho gw, n1, n2, n3 và các biến thể thí nghiệm. **30/30 kiểm thử phần mềm PC**, 6/6 test công cụ và toàn bộ host test C đạt. Telemetry v2, sleepy ED, 2-hop, rejoin và năng lượng cần đo trên bo thật theo [quy trình T1–T8](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#kiểm-thử-t1t8-trên-bo).
+> **Kết quả kiểm chứng ngày 15/12/2026:** build ESP-IDF 5.5.1 thành công cho gw, n1, n2, n3 và các biến thể thí nghiệm. **33/33 kiểm thử phần mềm PC**, 6/6 test công cụ và toàn bộ host test C đạt. Telemetry v2, sleepy ED, 2-hop, rejoin và năng lượng cần đo trên bo thật theo [quy trình T1–T8](Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#kiểm-thử-t1t8-trên-bo).
 
 ## Nội dung
 
@@ -132,8 +132,8 @@ Các ví dụ trên minh họa contract, không phải số đo thực nghiệm.
 - `boot_id` và `seq_num`: phân biệt phiên khởi động và chống trùng. DB dùng khóa `(run_id, node_id, boot_id, seq)`.
 - `timestamp`: uptime lúc lấy mẫu, ms. `received_ms`: uptime GW. `received_at`: UTC do PC tạo; không trừ hai uptime để tính RTT.
 - `rssi`, `lqi`: đo tại GW cho **chặng cuối** (node đi qua router thì là link router→GW); null khi chưa có.
-- `route_hops`, `relay_addr`: GW **ước lượng** từ bảng neighbor/route của chính nó (1 hop nếu node là neighbor, 2 hop qua `relay_addr` nếu có route). Bảng route mô tả chiều GW→node nên có thể khác chiều node→GW; null tới khi route được khám phá. Receiver đổi `relay_addr` thành tên node (`relay_id`: GW, N1, …).
-- `parent`, `p_rssi`, `p_lqi`: next hop do **node tự đọc** từ bảng của nó (ED: parent; Router: GW hoặc next hop tới GW) và chất lượng link tới next hop đó. Receiver đổi `parent` thành tên (`parent_id`). Đây là bằng chứng phía nguồn cho đường 2-hop (T3).
+- `route_hops`, `relay_addr`: đường đi GW xác định theo thứ tự: (1) node là **child** của GW → 1 hop; (2) report v2 có `parent` → 1 hop nếu `parent` là GW, 2 hop qua `parent` nếu parent là neighbor của GW; (3) node v1 → ước lượng từ bảng neighbor/route của GW (bảng route mô tả chiều GW→node). null khi chưa xác định được. Receiver đổi `relay_addr` thành tên node (`relay_id`: GW, N1, …).
+- `parent`, `p_rssi`, `p_lqi`: next hop do **node tự đọc** từ bảng của nó (ED: parent; Router: GW hoặc next hop tới GW) và chất lượng link tới next hop đó. Receiver đổi `parent` thành tên (`parent_id`). Đây là bằng chứng phía nguồn cho đường 2-hop (T3). Link chưa từng đo (ZBOSS điền rssi=127, lqi=0) được gửi và lưu là null; ED có nhiều mục PARENT thì mục có link đo được thắng (mục PARENT cũ từ lần join trước bị bỏ qua).
 - `rtt_ms`: RTT của report **trước** (từ lần phát cuối đến ACK, cùng đồng hồ node), null nếu report trước không được ACK. Không phải độ trễ một chiều.
 - `retx`, `ack_fail`: bộ đếm tích lũy từ khi boot: số lần gửi lại và số report bỏ cuộc. `period_ms`: chu kỳ gửi đã cấu hình.
 - `hop_count` trong report radio vẫn là null. `source_addr` là địa chỉ nguồn report, không phải relay.
@@ -164,7 +164,7 @@ Dashboard hiển thị:
 - Biểu đồ nhiệt độ, RSSI, LQI, RTT; lịch sử report, mốc đánh dấu, sự kiện Online/Offline; xuất CSV và Excel.
 - Tuyến demo N4 chuyển N2→N1 và mọi số RSSI/RTT đều là dữ liệu kịch bản, không phải đo RF.
 
-Demo dùng thời điểm cuối dữ liệu làm mốc hiển thị để xem lại được kịch bản. Dữ liệu thật dùng giờ hiện tại của PC. Dashboard tự làm mới dữ liệu mỗi 5 s (tắt/bật và đổi chu kỳ ở sidebar); run mới nhất được chọn sẵn. Bấm **Làm mới ngay** để tải lại cả danh sách Run ID.
+Demo dùng thời điểm cuối dữ liệu làm mốc hiển thị để xem lại được kịch bản. Dữ liệu thật dùng giờ hiện tại của PC. Dashboard tự làm mới dữ liệu mỗi 5 s (tắt/bật và đổi chu kỳ ở sidebar); run mới tự xuất hiện trong danh sách và được chọn nếu bạn đang xem run mới nhất.
 
 Muốn demo không mất Router:
 

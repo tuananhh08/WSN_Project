@@ -52,7 +52,7 @@ Một record trên một dòng. Receiver giữ buffer khi Serial trả từng ph
 - **Bảng T6** khi có sự kiện Offline: thời gian phát hiện, mất dữ liệu, phục hồi, parent trước/sau.
 - Đồ thị nhiệt độ, RSSI, LQI, RSSI phía node và RTT theo thời gian, mỗi node một đường. Lịch sử report, mốc đánh dấu, sự kiện trạng thái.
 - **Xuất CSV** (report, sự kiện) và **Excel** (bảng tổng hợp T1/T2–T5/T6 và dữ liệu thô mỗi sheet).
-- Timeout Offline trên PC tối thiểu 35 s, tự giãn thành 3 × chu kỳ + 5 s cho node báo chu kỳ dài hơn, giống GW. Tự làm mới mỗi 5 s (chỉnh ở sidebar). Run ID sắp theo thời điểm nhận gần nhất; bấm **Làm mới ngay** khi vừa tạo run mới.
+- Timeout Offline trên PC tối thiểu 35 s, tự giãn thành 3 × chu kỳ + 5 s cho node báo chu kỳ dài hơn, giống GW. Tự làm mới mỗi 5 s (chỉnh ở sidebar). Run ID sắp theo thời điểm nhận gần nhất. Run mới (ví dụ vừa chạy receiver với `RF_003`) tự xuất hiện trong vài giây và được chọn nếu bạn đang xem run mới nhất; nếu bạn đang chủ động xem run cũ thì lựa chọn được giữ nguyên.
 
 ## Phân tích cho báo cáo (analyze.py)
 
@@ -68,11 +68,13 @@ Một record trên một dòng. Receiver giữ buffer khi Serial trả từng ph
 
 | Lệnh | Bài | Cột chính |
 |---|---|---|
-| summary | T2–T5, T8 | tx_window, rx_unique, lost, pdr_pct, rtt_mean/median/p95/max_ms, retx, ack_fail, route, hops_gw, gw_rssi/lqi, parent_rssi/lqi |
+| summary | T2–T5, T8 | tx_window, rx_unique, lost, pdr_pct, rtt_mean/median/p95/max_ms, retx, ack_fail, route, hops_gw, route_check, gw_rssi/lqi, parent_rssi/lqi |
 | t1 | T1 | n, mean_c, std_c (độ lặp lại), bias_c, mae_c, max_abs_err_c so với `--ref` hoặc `--ref-csv` (cột `time,ref_c`) |
 | t6 | T6 | detect_s, detect_from_last_rx_s, data_gap_s, recover_s, parent_before/after, rebooted |
 | energy | T7 | duty_cycle_pct, i_avg_ma, lifetime_h/days cho từng chu kỳ |
 | export | T8 | File Excel gồm mọi bảng và dữ liệu thô |
+
+`route_check` so tuyến node tự báo (`route`, từ `parent`) với số hop GW ghi (`hops_gw`): `ok`, hoặc `lech: ...` khi hai bên khác nhau. Khi lệch, xem log `LINK` của node nguồn (relationship=0 là parent) trước khi dùng run đó cho T3. Dữ liệu cũ có `parent_rssi=127, parent_lqi=0` (link chưa từng đo) được đọc là trống; CSV/Excel ghi số nguyên không có `.0`. `--db` nhận cả đường dẫn tương đối.
 
 Tùy chọn chung: `--since`/`--until` (giờ máy, ví dụ `"2026-12-15 14:05"`), `--node N3` (lặp được), `--csv`, `--db`. Công thức có trong [hướng dẫn T1–T8](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#công-thức-và-cách-đọc-số-liệu).
 
@@ -97,4 +99,4 @@ $env:CJSON_DIR = 'D:/esp/Espressif/frameworks/esp-idf-v5.5.1/components/json/cJS
 .\.venv\Scripts\python.exe -m unittest discover -s . -v
 ```
 
-Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 15/12/2026 đạt **30/30** với Python 3.13, Streamlit 1.68: receiver/contract (telemetry v2, node v1 qua GW mới, migration DB v1→v2, mốc đánh dấu), phân tích (PDR, RTT, gửi lại, T6 từ mốc, T1, năng lượng, xuất Excel) và 4 kịch bản Dashboard. Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).
+Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 16/12/2026 đạt **33/33** với Python 3.13, Streamlit 1.68: receiver/contract (telemetry v2, node v1 qua GW mới, migration DB v1→v2, mốc đánh dấu), phân tích (PDR, RTT, gửi lại, T6 từ mốc, T1, năng lượng, xuất Excel) và 5 kịch bản Dashboard (gồm tự nhận run mới). Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).

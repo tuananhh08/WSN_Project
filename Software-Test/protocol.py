@@ -109,6 +109,10 @@ def validate(obj, schema="firmware-v1"):
     for key, low, high in (("parent", 0, 0xFFF7), ("p_rssi", -128, 127), ("p_lqi", 0, 255), ("rtt_ms", 0, UINT32_MAX)):
         if tele[key] is not None:
             integer(tele[key], key, low, high)
+    if tele["p_rssi"] == 127:  # ZBOSS placeholder for a link never measured (older firmware)
+        tele["p_rssi"] = None
+        if tele["p_lqi"] == 0:
+            tele["p_lqi"] = None
     result.update(period_ms=tele["period_ms"], parent_addr=tele["parent"], parent_id=None,
                   parent_rssi=tele["p_rssi"], parent_lqi=tele["p_lqi"], rtt_ms=tele["rtt_ms"],
                   tx_retx=tele["retx"], ack_fail=tele["ack_fail"], v=version)

@@ -56,7 +56,7 @@ Report JSON là đối tượng phẳng, tối đa **383 byte**, có hai phiên 
 |---|---|
 | period_ms | Chu kỳ gửi đã cấu hình, 1000–3 600 000 |
 | parent | Địa chỉ NWK next hop do node tự đọc từ bảng của nó; 0 = GW |
-| p_rssi, p_lqi | RSSI (dBm) và LQI của next hop trong bảng neighbor của node |
+| p_rssi, p_lqi | RSSI (dBm) và LQI của next hop trong bảng neighbor của node; null nếu link chưa từng đo (ZBOSS ghi 127/0). ED có nhiều mục PARENT thì chọn mục có link đo được |
 | rtt_ms | RTT của report **trước** đã được ACK: từ lần phát cuối đến khi nhận ACK, cùng đồng hồ node. Mỗi RTT chỉ gửi một lần |
 | retx | Tổng số lần gửi lại từ khi boot |
 | ack_fail | Tổng số report bỏ cuộc sau khi hết lượt gửi lại, từ khi boot |
@@ -88,7 +88,7 @@ Mỗi record là một JSON object trên một dòng. Console có thể xen log 
 | received_ms | Uptime GW lúc xử lý report, ms |
 | rssi | RSSI (dBm) của mảnh cuối nhận tại GW, tức chặng cuối; null nếu SDK không báo |
 | lqi | LQI chặng cuối lấy từ bảng neighbor của GW; null nếu không tìm thấy |
-| route_hops, relay_addr | Ước lượng từ bảng neighbor/route của GW: neighbor trực tiếp → 1 và 0; có route active → relay là next hop, 2 hop nếu relay là neighbor; còn lại null |
+| route_hops, relay_addr | Node là child của GW → 1 và 0. Report v2: theo `parent` do node báo (0 → 1 hop; relay là neighbor của GW → 2 hop qua relay). Node v1: ước lượng từ bảng neighbor/route của GW. Còn lại null |
 | rx_unique, rx_duplicate, rx_stale | Bộ đếm của phiên boot nguồn đang theo dõi trong RAM GW |
 
 Record **type=status** có đúng bốn trường: type, node_id, online, received_ms. GW phát status Offline ban đầu cho bốn node, rồi phát khi trạng thái thay đổi. Ví dụ cho cả hai loại record có trong [README dự án](../README.md#định-dạng-bản-tin).
@@ -110,5 +110,5 @@ ACK xác nhận xử lý tại GW. Khi queue Serial đầy, report có thể đ�
 Ngày **15/12/2026**, build với ESP-IDF 5.5.1 và flash 4 MB thành công cho các profile gw, n1, n2, n3, biến thể n3 sleepy 60 s và n4 60 s. Binary GW **0x90B30** byte, N1 **0x91870**, N3 **0x75150**.
 
 - **Host C đạt**, gồm JSON v1/v2 (null, biên, ngoài dải, tương thích v1), transport, ACK, network (giãn timeout theo chu kỳ), CRC SHT40 và 20.000 đầu vào lỗi.
-- **6/6 test công cụ firmware** (gồm biến thể build và capture `--raw`) và **30/30 test phần mềm PC** đạt. Test contract dùng report do encoder C sinh (v2 đủ telemetry, v2 lỗi cảm biến, v1).
+- **6/6 test công cụ firmware** (gồm biến thể build và capture `--raw`) và **33/33 test phần mềm PC** đạt. Test contract dùng report do encoder C sinh (v2 đủ telemetry, v2 lỗi cảm biến, v1).
 - **Chưa có kết quả trên bo thật** cho telemetry v2, sleepy ED, SHT40/I²C, RF, 2-hop, rejoin hoặc năng lượng. Cần nạp lại **tất cả** bo để có RTT/parent trên Dashboard; GW mới vẫn nhận node cũ (v1). [Quy trình T1–T8](HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#kiểm-thử-t1t8-trên-bo).
