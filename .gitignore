@@ -222,6 +222,11 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# WSN Software-Test runtime data & experiment logs
+Software-Test/wsn.db*
+Software-Test/logs/
+Software-Test/*.csv
+
 .venv/
 
 # WSN receiver output (local measurement data)
