@@ -228,3 +228,7 @@ Software-Test/logs/
 Software-Test/*.csv
 
 .venv/
+
+# WSN receiver output (local measurement data)
+Software-Test/wsn.db*
+Software-Test/logs/

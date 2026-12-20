@@ -27,24 +27,71 @@ menu "WSN Zigbee Configuration"
         int "Join window on coordinator boot (seconds)"
         range 0 254
         default 180
+    config WSN_JOIN_BUTTON_GPIO
+        int "GPIO of the button that reopens the join window (-1 = none)"
+        depends on DEVICE_ROLE_COORDINATOR
+        range -1 30
+        default 9
+        help
+            Active-low button on the coordinator. Pressing it reopens the join
+            window for WSN_PERMIT_JOIN_SECONDS. GPIO9 is the BOOT button on
+            ESP32-C6-DevKitC-1; it is only read after boot has finished.
+    config WSN_ACK_RETRIES
+        int "Report retransmissions after an ACK timeout"
+        range 0 5
+        default 2
+        help
+            The gateway deduplicates by node/boot/sequence, so a retransmitted
+            report is stored once and only re-acknowledged.
     config WSN_EXT_PAN_ID_HIGH
         hex "Extended PAN ID: upper 32 bits (same on all nodes)"
         default 0x57534e54
     config WSN_EXT_PAN_ID_LOW
         hex "Extended PAN ID: lower 32 bits (same on all nodes)"
         default 0x454d5001
+    config WSN_ACK_TIMEOUT_MS
+        int "Wait for the gateway ACK before a retransmission (ms)"
+        range 1000 30000
+        default 4000
+        help
+            Must exceed the 3 s gateway reassembly timeout. A sleepy End Device
+            adds WSN_ED_POLL_MS, because its ACK waits at the parent until the
+            next poll.
     config WSN_SAMPLE_INTERVAL_MS
         int "Sample period (ms)"
-        range 1000 60000
+        range 1000 600000
         default 5000
     config WSN_REPORT_INTERVAL_MS
         int "Report period (ms)"
-        range 5000 120000
+        range 2000 600000
         default 10000
+        help
+            Sent in every v2 report (period_ms). For T7, build two variants,
+            e.g. tools/build.py n3 --report-ms 10000 and --report-ms 60000.
     config WSN_OFFLINE_TIMEOUT_MS
-        int "Offline timeout (ms)"
-        range 10000 300000
+        int "Minimum offline timeout on the gateway (ms)"
+        range 10000 1800000
         default 35000
+        help
+            The gateway stretches this per node to 3 x period_ms + 5 s when a
+            node announces a longer report period.
+    config WSN_ED_POLL_MS
+        int "End Device poll / keep-alive interval (ms)"
+        depends on DEVICE_ROLE_END_DEVICE
+        range 250 60000
+        default 3000
+        help
+            How often the End Device polls its parent. In sleepy mode this
+            bounds how long an ACK waits at the parent (RTT) and sets how often
+            the radio wakes up (energy).
+    config WSN_ED_SLEEPY
+        bool "Sleepy End Device: radio off and light sleep between polls (T7)"
+        depends on DEVICE_ROLE_END_DEVICE
+        default n
+        help
+            Requires PM_ENABLE, FREERTOS_USE_TICKLESS_IDLE and
+            IEEE802154_SLEEP_ENABLE; tools/build.py --sleepy sets all of them.
+            USB console output stops while the chip sleeps.
     config WSN_I2C_SDA_PIN
         int "SHT40 SDA GPIO (check your board pinout)"
         range 0 23

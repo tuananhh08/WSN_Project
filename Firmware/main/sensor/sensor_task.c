@@ -4,6 +4,7 @@
 #include "zigbee_init.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,8 +15,9 @@ static uint64_t now_ms(void) { return (uint64_t)esp_timer_get_time() / 1000; }
 static void sensor_task(void *arg)
 {
     (void)arg;
-    wsn_report_t latest = {.node_id = CONFIG_WSN_NODE_ID, .boot_id = boot_id,
-                           .status = WSN_STATUS_SENSOR_ERROR};
+    /* Link/ACK fields are filled by the transport just before sending. */
+    wsn_report_t latest = {.version = WSN_JSON_V2, .node_id = CONFIG_WSN_NODE_ID, .boot_id = boot_id,
+                           .status = WSN_STATUS_SENSOR_ERROR, .period_ms = CONFIG_WSN_REPORT_INTERVAL_MS};
     bool ready = false;
     uint64_t next_sample = 0, next_report = now_ms() + CONFIG_WSN_REPORT_INTERVAL_MS;
     for (;;) {
@@ -39,10 +41,17 @@ static void sensor_task(void *arg)
         }
         if (now >= next_report) {
             /* No sequence increment while disconnected or queue occupied. */
-            if (zigbee_send_sensor_data(&latest) == ESP_OK) latest.seq_num++;
+            esp_err_t sent = zigbee_send_sensor_data(&latest);
+            if (sent == ESP_OK) latest.seq_num++;
+            else ESP_LOGW("SENSOR", "SKIP report: %s (previous report still pending or not joined)",
+                          esp_err_to_name(sent));
             next_report = now + CONFIG_WSN_REPORT_INTERVAL_MS;
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        /* Block until the next deadline instead of polling, so a sleepy End
+         * Device can stay in light sleep between samples. */
+        uint64_t next = next_sample < next_report ? next_sample : next_report;
+        uint64_t after = now_ms();
+        vTaskDelay(pdMS_TO_TICKS(next > after ? next - after : 1) + 1);
     }
 }
 
@@ -52,7 +61,9 @@ esp_err_t sensor_task_start(void)
     esp_err_t err = nvs_open("wsn", NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
     err = nvs_get_u32(handle, "boot_id", &boot_id);
-    if (err == ESP_ERR_NVS_NOT_FOUND) { boot_id = 0; err = ESP_OK; }
+    /* After erase-flash, start from a random value so (boot_id, seq_num) of the
+     * new session does not repeat keys already stored on the PC for this run. */
+    if (err == ESP_ERR_NVS_NOT_FOUND) { boot_id = esp_random(); err = ESP_OK; }
     if (err == ESP_OK) {
         if (++boot_id == 0) boot_id = 1;
         err = nvs_set_u32(handle, "boot_id", boot_id);
