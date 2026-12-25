@@ -210,6 +210,7 @@ class GatewayTests(unittest.TestCase):
         record = (json.dumps(gateway.demo_report(2, 1)) + "\n").encode()
 
         class FakePort:
+            in_waiting = 0  # read(1) returns at once; read(512) delays received_at by up to 1 s
             def __init__(self, chunks):
                 self.chunks = list(chunks)
             def __enter__(self):
@@ -217,6 +218,7 @@ class GatewayTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
             def read(self, size):
+                assert size == 1
                 if not self.chunks:
                     raise SerialException("device disconnected")
                 chunk = self.chunks.pop(0)
@@ -350,7 +352,7 @@ class AnalysisTests(unittest.TestCase):
         summary = analyze.link_summary(self.packets[self.packets["run_id"] == "PDR"]).iloc[0]
         self.assertEqual((summary["tx_window"], summary["rx_unique"], summary["lost"]), (10, 9, 1))
         self.assertEqual(summary["pdr_pct"], 90.0)
-        self.assertEqual(summary["rtt_n"], 8)
+        self.assertEqual(summary["rtt_n"], 4)  # seq 2, 4, 6, 8 carry the RTT of a resent report
         self.assertEqual(summary["rtt_max_ms"], 49)
         self.assertEqual((summary["retx"], summary["ack_fail"]), (4, 1))
         self.assertEqual(summary["route"], "N3 -> GW")
@@ -385,6 +387,29 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(rows.loc["N4", "recover_s"], 55.0)
         self.assertEqual((rows.loc["N4", "parent_before"], rows.loc["N4", "parent_after"]), ("N2", "N1"))
         self.assertTrue(pd_isna(rows.loc["N2", "first_rx_after"]))
+
+    def test_gateway_reboot_is_not_a_node_outage(self):
+        with contextlib.closing(sqlite3.connect(self.path)) as db, contextlib.redirect_stdout(io.StringIO()):
+            for second, uptime in ((95, 400), (130, 35400)):  # GW boot status, then a real timeout
+                status = dict(type="status", node_id=3, online=False, received_ms=uptime)
+                gateway.process_line(db, json.dumps(status), "PDR", False,
+                                     f"2026-12-15T08:0{second // 60}:{second % 60:02d}+00:00")
+                if uptime == 400:
+                    report = dict(gateway.demo_report(3, 10, parent=0), received_ms=900)
+                    gateway.process_line(db, json.dumps(report), "PDR", False, "2026-12-15T08:01:36+00:00")
+        rows = analyze.outages(*analyze.load(self.path, ["PDR"]))
+        self.assertEqual(list(rows["detect_from_last_rx_s"]), [34.0])
+
+    def test_local_time_window_and_reference_csv(self):
+        local = datetime(2026, 12, 15, 8, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+        self.assertEqual(len(analyze.window(self.packets[self.packets["run_id"] == "PDR"],
+                                            str(local + timedelta(seconds=40)), str(local + timedelta(seconds=60)))), 3)
+        ref, out = Path(self.tmp.name) / "ref.csv", Path(self.tmp.name) / "t1.csv"
+        ref.write_text(f"time,ref_c\n{local},27.0\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            analyze.main(["--db", str(self.path), "t1", "PDR", "--ref-csv", str(ref), "--csv", str(out)])
+        import pandas as pd
+        self.assertEqual(pd.read_csv(out).loc[0, "n_matched"], 6)  # seq 0..6 without 3, within 60 s
 
     def test_temperature_against_reference(self):
         part = self.packets[(self.packets["run_id"] == "PDR")]

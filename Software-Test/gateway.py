@@ -334,7 +334,7 @@ def receive(db, port, baud, run_id, schema="firmware-v1", echo_log=False,
                 with connection:
                     while True:
                         _drain_marks(db, run_id, marks)
-                        for line in lines.feed(connection.read(512)):
+                        for line in lines.feed(connection.read(connection.in_waiting or 1)):
                             outcome = process_line(db, line, run_id, False, schema=schema, echo_log=echo_log)
                             counts[outcome] = counts.get(outcome, 0) + 1
             except (SerialException, OSError) as exc:

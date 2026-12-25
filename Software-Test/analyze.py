@@ -13,7 +13,7 @@ synchronisation is assumed and RTT/2 is never reported as one-way latency.
 """
 import argparse
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
 import sys
@@ -76,7 +76,7 @@ def window(frame, since=None, until=None):
             continue
         b = pd.Timestamp(bound)
         if b.tzinfo is None:
-            b = b.tz_localize(pd.Timestamp.now().astimezone().tzinfo)
+            b = b.tz_localize(datetime.now().astimezone().tzinfo)
         frame = frame[keep(frame["t"], b.tz_convert("UTC"))]
     return frame
 
@@ -128,7 +128,12 @@ def link_summary(packets):
         spans = [sequence_span(boot["seq"]) for _, boot in unique.groupby("boot_id")]
         span = sum(spans) if spans and all(x is not None for x in spans) else None
         received = len(unique)
-        rtt = part["rtt_ms"].dropna().astype(float)
+        rtt = part["rtt_ms"]
+        if "tx_retx" in part:
+            # rtt_ms belongs to the previous report; if that one was resent, its ACK may answer an earlier copy.
+            resent = part.sort_values("seq").groupby("boot_id")["tx_retx"].diff().gt(0).fillna(False)
+            rtt = rtt[~resent.reindex(part.index)]
+        rtt = rtt.dropna().astype(float)
         row = {
             "run_id": run, "node": node,
             "period_s": (part["period_ms"].dropna().mode().iloc[0] / 1000
@@ -210,6 +215,8 @@ def outages(packets, events, marks=None):
         if before.empty:
             continue  # boot-time "offline" of a node that never reported
         last = before.sort_values("t").iloc[-1]
+        if float(event["received_ms"]) < float(last["received_ms"]):
+            continue  # GW uptime went back: the GW rebooted, the node did not fail
         first = after.sort_values("t").iloc[0] if not after.empty else None
         value = last.get("period_ms")
         period = timedelta(seconds=10 if value is None or pd.isna(value) else float(value) / 1000)
@@ -362,14 +369,14 @@ def main(argv=None):
     if args.command == "summary":
         _show(link_summary(packets), args.csv, "Do tin cay, RTT, gui lai, chat luong lien ket, tuyen")
         print("pdr_pct = rx_unique / tx_window; tx_window = khoang seq_num tu ban tin dau den cuoi nhan duoc (moi boot).")
-        print("rtt = RTT ung dung do tai node (gui -> ACK, cung dong ho); khong phai do tre mot chieu.")
+        print("rtt = RTT ung dung do tai node (gui -> ACK, cung dong ho); khong phai do tre mot chieu; bo cac report phai gui lai.")
     elif args.command == "t1":
         ref_table = None
         if args.ref_csv:
             ref_table = pd.read_csv(args.ref_csv)
             ref_table["t"] = pd.to_datetime(ref_table["time"])
             if ref_table["t"].dt.tz is None:
-                ref_table["t"] = ref_table["t"].dt.tz_localize(pd.Timestamp.now().astimezone().tzinfo)
+                ref_table["t"] = ref_table["t"].dt.tz_localize(datetime.now().astimezone().tzinfo)
             ref_table["t"] = ref_table["t"].dt.tz_convert("UTC")
             ref_table = ref_table[["t", "ref_c"]]
         _show(temperature_stats(packets, args.ref, ref_table, args.tolerance_s), args.csv, "T1 - sai so va do lap lai")

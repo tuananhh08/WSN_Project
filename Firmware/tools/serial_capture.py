@@ -32,7 +32,7 @@ def main():
     with connection, args.output.open("a", encoding="utf-8", buffering=1) as output:
         pending = bytearray()
         while True:
-            chunk = connection.read(512)
+            chunk = connection.read(connection.in_waiting or 1)
             if not chunk:
                 continue
             pending.extend(chunk)

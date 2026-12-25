@@ -83,6 +83,8 @@ class ToolTests(unittest.TestCase):
         spec.loader.exec_module(module)
 
         class FakeSerial:
+            in_waiting = 0
+
             def __init__(self, **kwargs):
                 self.reads = iter([b"I (10) ZIGBEE: TX node=3 seq=1\r\nW (20) ZIG", b"BEE: RETRY\n"])
 
@@ -118,6 +120,8 @@ class ToolTests(unittest.TestCase):
         spec.loader.exec_module(module)
 
         class FakeSerial:
+            in_waiting = 0
+
             def __init__(self, **kwargs):
                 self.is_open = False
                 self.reads = iter([b'I (0) boot\n{"ty', b'pe":"status","node_id":1,',

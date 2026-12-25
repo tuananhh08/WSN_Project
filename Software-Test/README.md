@@ -74,7 +74,7 @@ Một record trên một dòng. Receiver giữ buffer khi Serial trả từng ph
 | energy | T7 | duty_cycle_pct, i_avg_ma, lifetime_h/days cho từng chu kỳ |
 | export | T8 | File Excel gồm mọi bảng và dữ liệu thô |
 
-`route_check` so tuyến node tự báo (`route`, từ `parent`) với số hop GW ghi (`hops_gw`): `ok`, hoặc `lech: ...` khi hai bên khác nhau. Khi lệch, xem log `LINK` của node nguồn (relationship=0 là parent) trước khi dùng run đó cho T3. Dữ liệu cũ có `parent_rssi=127, parent_lqi=0` (link chưa từng đo) được đọc là trống; CSV/Excel ghi số nguyên không có `.0`. `--db` nhận cả đường dẫn tương đối.
+`route_check` so tuyến node tự báo (`route`, từ `parent`) với số hop GW ghi (`hops_gw`): `ok`, `lech: ...` khi hai bên khác nhau, hoặc trống khi GW chưa có route tới node. Run thu bằng firmware GW từ 16/12 đến trước 24/12/2026 không dùng được cột này: GW khi đó lấy số hop từ chính `parent` của node. Khi lệch, xem log `LINK` của node nguồn (relationship=0 là parent) trước khi dùng run đó cho T3. Dữ liệu cũ có `parent_rssi=127, parent_lqi=0` (link chưa từng đo) được đọc là trống; CSV/Excel ghi số nguyên không có `.0`. `--db` nhận cả đường dẫn tương đối.
 
 Tùy chọn chung: `--since`/`--until` (giờ máy, ví dụ `"2026-12-15 14:05"`), `--node N3` (lặp được), `--csv`, `--db`. Công thức có trong [hướng dẫn T1–T8](../Firmware/HUONG_DAN_SU_DUNG_VA_KIEM_THU.md#công-thức-và-cách-đọc-số-liệu).
 
@@ -90,7 +90,7 @@ Tùy chọn chung: `--since`/`--until` (giờ máy, ví dụ `"2026-12-15 14:05"
 
 Trường không có nguồn đo thì để null. Demo là dữ liệu kịch bản. Lỗi cảm biến hiển thị `--`, không thành 0 °C hoặc tự biến node thành Offline. Giá trị của node Offline còn hiển thị là mẫu cuối, không phải phép đo hiện thời.
 
-PDR tính trên cửa sổ seq_num từ report đầu đến report cuối nhận được; mất gói trước report đầu hay sau report cuối không được đếm, nên bắt đầu và kết thúc đo khi mạng đã ổn định. RTT do node đo (gửi → ACK cùng đồng hồ), không phải độ trễ một chiều. RSSI/LQI tại GW chỉ mô tả chặng cuối.
+PDR tính trên cửa sổ seq_num từ report đầu đến report cuối nhận được; mất gói trước report đầu hay sau report cuối không được đếm, nên bắt đầu và kết thúc đo khi mạng đã ổn định. RTT do node đo (gửi → ACK cùng đồng hồ), không phải độ trễ một chiều. Bảng tổng hợp bỏ RTT của report phải gửi lại, vì ACK có thể thuộc lần gửi trước. RSSI/LQI tại GW chỉ mô tả chặng cuối.
 
 ## Kiểm thử
 
@@ -99,4 +99,4 @@ $env:CJSON_DIR = 'D:/esp/Espressif/frameworks/esp-idf-v5.5.1/components/json/cJS
 .\.venv\Scripts\python.exe -m unittest discover -s . -v
 ```
 
-Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 16/12/2026 đạt **33/33** với Python 3.13, Streamlit 1.68: receiver/contract (telemetry v2, node v1 qua GW mới, migration DB v1→v2, mốc đánh dấu), phân tích (PDR, RTT, gửi lại, T6 từ mốc, T1, năng lượng, xuất Excel) và 5 kịch bản Dashboard (gồm tự nhận run mới). Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).
+Cần GCC host để test encoder C và `requirements.txt` để chạy Streamlit AppTest. Thiếu công cụ sẽ báo skip. Kết quả ngày 24/12/2026 đạt **35/35** với Python 3.13, Streamlit 1.68: receiver/contract (telemetry v2, node v1 qua GW mới, migration DB v1→v2, mốc đánh dấu), phân tích (PDR, RTT, gửi lại, T6 từ mốc, T1, năng lượng, xuất Excel) và 5 kịch bản Dashboard (gồm tự nhận run mới). Kiểm thử Serial trên bo vẫn đang chờ. [Kết quả kiểm chứng](../Firmware/README.md#kết-quả-kiểm-chứng).

@@ -298,62 +298,39 @@ static bool direct_neighbor(uint8_t relationship)
 }
 
 /* Direct link from the GW to a relay or source: its LQI, -1 when absent. */
-static int direct_lqi(uint16_t addr, bool child_only)
+static int direct_lqi(uint16_t addr)
 {
     esp_zb_nwk_neighbor_info_t neighbor;
     esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
     while (esp_zb_nwk_get_next_neighbor(&it, &neighbor) == ESP_OK)
-        if (neighbor.short_addr == addr && (child_only ? neighbor.relationship == ESP_ZB_NWK_RELATIONSHIP_CHILD
-                                                         : direct_neighbor(neighbor.relationship)))
-            return neighbor.lqi;
+        if (neighbor.short_addr == addr && direct_neighbor(neighbor.relationship)) return neighbor.lqi;
     return -1;
 }
 
-/* Path of a report (caller holds the Zigbee lock).
- * 1. A source that is the GW's own child sends to the GW directly: 1 hop.
- * 2. A v2 report names the source's next hop ('parent', from the source's own
- *    tables): 0x0000 is 1 hop; a relay that is a GW neighbor is 2 hops.
- * 3. Otherwise (v1 node) estimate from the GW's tables: a source in the
- *    neighbor table is 1 hop, else the active route's next hop is the relay.
- *    The route table describes GW -> source, so this is only an estimate. */
-static void estimate_path(uint16_t source, const wsn_report_t *report, wsn_link_t *link)
+/* Estimate the path from the GW's own tables only (caller holds the Zigbee lock):
+ * a neighbor is 1 hop, else the active route's next hop is the relay. Never use
+ * the report's 'parent' here: analyze.py compares it with this estimate. */
+static void estimate_path(uint16_t source, wsn_link_t *link)
 {
-    link->lqi = -1;
     link->hops = 0;
     link->relay = -1;
-    int lqi = direct_lqi(source, true);
-    if (lqi >= 0) {
-        link->hops = 1; link->relay = 0; link->lqi = lqi;
+    link->lqi = direct_lqi(source);
+    if (link->lqi >= 0) {
+        link->hops = 1; link->relay = 0;
         return;
     }
-    if (report->has_parent) {
-        if (report->parent == 0x0000) {
-            link->hops = 1; link->relay = 0; link->lqi = direct_lqi(source, false);
-            return;
-        }
-        link->relay = report->parent;
-    } else {
-        lqi = direct_lqi(source, false);
-        if (lqi >= 0) {
-            link->hops = 1; link->relay = 0; link->lqi = lqi;
-            return;
-        }
-        esp_zb_nwk_route_info_t route;
-        esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
-        while (esp_zb_nwk_get_next_route(&it, &route) == ESP_OK) {
-            if (route.dest_addr == source && route.flags.status == ESP_ZB_NWK_ROUTE_STATE_ACTIVE &&
-                route.next_hop_addr != source) {
-                link->relay = route.next_hop_addr;
-                break;
-            }
+    esp_zb_nwk_route_info_t route;
+    esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
+    while (esp_zb_nwk_get_next_route(&it, &route) == ESP_OK) {
+        if (route.dest_addr == source && route.flags.status == ESP_ZB_NWK_ROUTE_STATE_ACTIVE &&
+            route.next_hop_addr != source) {
+            link->relay = route.next_hop_addr;
+            break;
         }
     }
     if (link->relay <= 0) return;
-    lqi = direct_lqi((uint16_t)link->relay, false);
-    if (lqi >= 0) {
-        link->hops = 2;
-        link->lqi = lqi; /* last hop is relay -> GW */
-    }
+    link->lqi = direct_lqi((uint16_t)link->relay); /* last hop is relay -> GW */
+    if (link->lqi >= 0) link->hops = 2;
 }
 
 static void gateway_worker(void *arg)
@@ -385,7 +362,7 @@ static void gateway_worker(void *arg)
                     /* 0 dBm is not a plausible 802.15.4 reading: treat as "not reported". */
                     wsn_link_t link = {.has_rssi = item.rssi != 0, .rssi = item.rssi};
                     esp_zb_lock_acquire(portMAX_DELAY);
-                    estimate_path(item.source, &report, &link);
+                    estimate_path(item.source, &link);
                     esp_zb_lock_release();
                     if (became_online) gateway_serial_send_status(report.node_id, true, now);
                     if (gateway_serial_send_data(&report, item.source, now,
